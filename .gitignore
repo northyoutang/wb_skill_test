@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# Node.js
+node_modules/
+dist/
+
+# Java
+target/
+*.class
+
+# IDE
+.idea/
+.vscode/
+
+# 日志文件
+*.log
+logs/
+
+# 环境变量及敏感信息
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+
+# Windows系统文件
+Thumbs.db
+Desktop.ini
+
+# 临时文件
+*.tmp
+*.bak
