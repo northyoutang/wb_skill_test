@@ -1,0 +1,6 @@
+{
+  "times": 500,
+  "concurrency": 10,
+  "allowPaid": false,
+  "budget": 2000
+}
