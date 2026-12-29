@@ -15,11 +15,15 @@ from skillboard.reporter import Client, Rejected
 ROOT=Path(__file__).resolve().parent
 
 
-def scan(root,config):
+def snapshot_of(root):
     check((root/'batch.json').exists(),'尚未开始测试。')
     response=subprocess.run(['node','WB700.cjs','--snapshot'],cwd=root,stdout=subprocess.PIPE)
     check(response.returncode==0,'未能刷新日志。')
-    snapshot=json.loads(response.stdout)
+    return json.loads(response.stdout)
+
+
+def scan(root,config):
+    snapshot=snapshot_of(root)
     if not read(root/'batch.json').get('board'):
         print('旧批次或本地测试模式，仅刷新本机报表。')
         return []

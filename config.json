@@ -1,5 +1,5 @@
 {
-  "times": 500,
+  "times": 5,
   "concurrency": 10,
   "allowPaid": false,
   "budget": 2000,

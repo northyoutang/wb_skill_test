@@ -60,7 +60,8 @@ class Client:
                 result=json.load(response)
                 if not isinstance(result,dict) or result.get("ok") is False or result.get("error"):
                     raise OSError("无有效回执")
-                if op=="report" and result.get("id")!=data["id"]:
+                if op=="report" and (result.get("id")!=data["id"] or
+                                     ("n" in result and result["n"]!=data.get("n"))):
                     raise OSError("无有效上报回执")
                 return result
         except HTTPError as exc:
@@ -86,18 +87,41 @@ class Client:
         return self.db.execute("SELECT ident FROM evidence_reports WHERE case_key=? OR receipt=? OR call_id=?",
                                (case,ev["receiptId"],ev["callId"])).fetchone()
 
-    def save(self,payload,case,ev):
+    def delivery_state(self,ident,n,case,ev):
+        row=self.db.execute("""SELECT r.confirmed,q.k FROM evidence_reports r
+                               LEFT JOIN queue q ON r.k=q.k
+                               WHERE r.agent=? AND r.ident=? AND r.attempt=? AND r.case_key=?
+                               AND r.receipt=? AND r.call_id=?""",
+                            (self.agent,ident,n,case,ev['receiptId'],ev['callId'])).fetchone()
+        if row:
+            return '已提交' if row[0] else ('待补报' if row[1] else '已保存')
+
+    def _insert(self,payload,case,ev,enqueue):
         k=json.dumps([payload['account'],payload['skill'],payload['id'],payload['n']],ensure_ascii=False)
         raw=json.dumps(payload,ensure_ascii=False,sort_keys=True,allow_nan=False)
         if self.key in raw:
             raise ValueError("报告可能含密钥")
+        self.db.execute("""INSERT INTO evidence_reports
+            (k,agent,ident,attempt,case_key,receipt,call_id,payload) VALUES(?,?,?,?,?,?,?,?)""",
+            (k,self.agent,payload['id'],payload['n'],case,ev['receiptId'],ev['callId'],raw))
+        if enqueue:
+            self.db.execute("INSERT INTO queue VALUES(?,?,NULL)",(k,raw))
+        return k
+
+    def save(self,payload,case,ev):
         try:
             with self.db:
-                self.db.execute("""INSERT INTO evidence_reports
-                    (k,agent,ident,attempt,case_key,receipt,call_id,payload) VALUES(?,?,?,?,?,?,?,?)""",
-                    (k,self.agent,payload['id'],payload['n'],case,ev['receiptId'],ev['callId'],raw))
+                self._insert(payload,case,ev,False)
         except sqlite3.IntegrityError:
             raise ValueError("此问题、编号或回执已生成过报告，请从本机记录中查找") from None
+
+    def enqueue_batch(self,reports):
+        # Commit the entire group before the first network operation.
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.status()['pending']:
+                raise ValueError("已有待补报项，请先处理队列")
+            return [self._insert(payload,case,ev,True) for payload,case,ev in reports]
 
     def reports(self):
         return self.db.execute("""SELECT ident,attempt,payload,confirmed FROM evidence_reports
@@ -114,26 +138,37 @@ class Client:
             self.db.execute("INSERT INTO queue VALUES(?,?,NULL)",row[:2])
         return self.flush()
 
-    def flush(self,retry=False):
+    def flush(self,retry=False,only_keys=None):
         self.ping()
         if retry:
             with self.db:
                 self.db.execute("UPDATE queue SET err=null")
         sent=0
-        for k,raw,err in self.db.execute("SELECT k,payload,err FROM queue ORDER BY rowid").fetchall():
-            if err:
-                break
-            try:
-                self.call("report",json.loads(raw))
-            except Rejected as exc:
-                with self.db:
-                    self.db.execute("UPDATE queue SET err=? WHERE k=?",(str(exc),k))
-                break
-            except OSError:
-                break
+        keys=only_keys if only_keys is not None else [
+            r[0] for r in self.db.execute("SELECT k FROM queue ORDER BY rowid")]
+        for k in keys:
+            # The manual retry tool and a finishing runner can share this queue.
+            # Recheck the entry under an exclusive writer lock before sending it.
             with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                row=self.db.execute("SELECT payload,err FROM queue WHERE k=?",(k,)).fetchone()
+                if not row:
+                    continue
+                raw,err=row
+                if err:
+                    break
+                owner=self.db.execute("SELECT agent FROM evidence_reports WHERE k=?",(k,)).fetchone()
+                if owner and owner[0]!=self.agent:
+                    raise Rejected("待报记录不属于本机身份")
+                try:
+                    self.call("report",json.loads(raw))
+                except Rejected as exc:
+                    self.db.execute("UPDATE queue SET err=? WHERE k=?",(str(exc),k))
+                    break
+                except OSError:
+                    break
                 self.db.execute("UPDATE evidence_reports SET confirmed=1 WHERE k=? AND payload=?",(k,raw))
                 self.db.execute("DELETE FROM queue WHERE k=?",(k,))
-            sent+=1
+                sent+=1
         return dict(sent=sent,**self.status())
 

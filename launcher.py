@@ -1,6 +1,5 @@
 """Exclusive, clean start. Keep WorkBuddy source logs and the delivery queue intact."""
 import contextlib
-import json
 from pathlib import Path
 import os
 import re
@@ -12,7 +11,9 @@ import time
 import traceback
 import uuid
 
-from skillboard.integration import read, write, preflight, machine
+from skillboard.integration import read, write, preflight, machine, Monitor
+from skillboard.auto import finalize
+from board import scan, snapshot_of
 from skillboard.reporter import identity, Rejected
 
 ROOT=Path(__file__).resolve().parent
@@ -20,7 +21,7 @@ TEXT_OUTPUTS=('run.log','five-test.log','WB700-live.csv','进度.md','SB.log')
 JSON_OUTPUTS={
     'jobs.json':[], 'remaining.json':[], 'records.json':[],
     'WB700-batches.json':[], 'WB700-summary.json':[], 'WB700-reviewed.json':[],
-    'WB700-cache.json':{}, 'SB-evidence.json':[],
+    'WB700-cache.json':{}, 'SB-evidence.json':[], 'SB-auto.json':{},
 }
 
 
@@ -58,6 +59,24 @@ def reset(root,agent=None,home=None):
     return batch
 
 
+def close_batch(root, config, batch, reason, skills):
+    if not batch.get('board') or not reason:
+        scan(root,config)
+        return ('本次停止未触发自动提交。' if batch.get('board') else '本地测试模式。'), 0
+    if (read(root/'config.json')!=config or read(root/'skills.json')!=skills or
+            read(root/'batch.json').get('board')!=batch['board']):
+        raise ValueError('测试期间配置或批次改变，未自动提交。')
+    snapshot=snapshot_of(root)
+    monitor=Monitor(root,config)
+    try:
+        if (root/'WB.stop').exists() and reason!='check':
+            monitor.collect(snapshot)
+            return '收到停止指令，未自动提交。', 0
+        return finalize(monitor,snapshot,reason)
+    finally:
+        monitor.close()
+
+
 def main():
     import win32event,win32api
     os.chdir(ROOT)
@@ -65,7 +84,8 @@ def main():
     if win32api.GetLastError()==183:
         print("已有任务正在运行，未清空任何文件。请先停止旧进程。")
         return 1
-    resume='--resume' in sys.argv
+    finish_only='--finish' in sys.argv
+    resume='--resume' in sys.argv or finish_only
     try:
         config=read(ROOT/'config.json')
         auth=identity(config,optional=True)
@@ -81,7 +101,12 @@ def main():
             print('已清空本工程上轮结果和日志，创建新批次 '+batch['tag']+'。')
         if subprocess.run(['node','WB700.cjs','--check-skills']).returncode:
             return 1
-        if batch.get('board'):
+        skills=read(ROOT/'skills.json')
+        if finish_only:
+            if not batch.get('board'):
+                raise ValueError('本批次仅限本地测试，不可填报。')
+            print('只核对当前批次。达到条件时提交有效证据，不创建 WorkBuddy 任务。')
+        elif batch.get('board'):
             preflight(ROOT,config,Path.home())
         else:
             print('此批次仅用于本地测试，无 SkillBoard 填报。')
@@ -91,14 +116,23 @@ def main():
         else:
             print('未启动，请检查配置格式、网络、日志目录或关闭占用报表的程序。',type(exc).__name__)
         return 1
-    print('请保持 WorkBuddy 在前台。执行详情见 run.log。',flush=True)
+    if not finish_only:
+        if resume:
+            (ROOT/'WB.stop').unlink(missing_ok=True)
+        print('请保持 WorkBuddy 在前台。执行详情见 run.log。',flush=True)
     result=0
+    reason=None
+    summary=''
     with (ROOT/'run.log').open('a',encoding='utf8',buffering=1) as log:
         with contextlib.redirect_stdout(log),contextlib.redirect_stderr(log):
             try:
-                print('批次',batch['tag'],'续跑' if resume else '从第 1 条开始')
-                sys.argv=['wb.py']
-                runpy.run_path(str(ROOT/'wb.py'),init_globals={'_launcher_lock':lock},run_name='__main__')
+                if finish_only:
+                    reason='check'
+                else:
+                    print('批次',batch['tag'],'续跑' if resume else '从第 1 条开始')
+                    sys.argv=['wb.py']
+                    outcome=runpy.run_path(str(ROOT/'wb.py'),init_globals={'_launcher_lock':lock},run_name='__main__')
+                    reason=outcome.get('finish_reason')
             except SystemExit as exc:
                 if exc.code:
                     result=1
@@ -110,15 +144,19 @@ def main():
                 result=1
                 traceback.print_exc()
             finally:
-                from board import scan
                 try:
-                    scan(ROOT,config)
+                    summary,status=close_batch(ROOT,config,batch,reason,skills)
+                    print(summary)
+                    result=result or status
                 except Exception as exc:
-                    print('结束时刷新未完成，使用 report.bat 重新检查。',type(exc).__name__)
+                    summary='结束处理未完成。请用 skillboard.bat 检查队列，再运行 finish.bat 核对本批次。'
+                    print(summary,str(exc) if type(exc)==ValueError else type(exc).__name__)
                     result=1
     if result:
         print('\n'.join((ROOT/'run.log').read_text(encoding='utf8').splitlines()[-5:]))
-    print('测试已停止。查看 WB700-live.csv 和进度.md。使用 skillboard.bat 验收和填报。')
+    elif summary:
+        print(summary)
+    print('本轮已结束。查看 WB700-live.csv、进度.md 和 SB-evidence.json。')
     return result
 
 

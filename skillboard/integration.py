@@ -44,7 +44,7 @@ def preflight(root,config,home):
     try:
         agent=client.ping()
         check(not client.status()['pending'],'存在未确认的填报，请先运行 skillboard.bat 处理补报队列')
-        print('SkillBoard 已连接，执行端 '+agent+'，无积压。只取证，不自动提交。')
+        print('SkillBoard 已连接，执行端 '+agent+'，无积压。完成计划或 WorkBuddy 积分耗尽时自动提交有效证据。')
         return agent
     finally:
         client.db.close()
@@ -105,7 +105,10 @@ class Monitor:
             else:
                 try:
                     data,ev,case=review_data(self.root,self.config,self.home,row,self.jobs.get(rid),self.book)
-                    if ev['receiptId'] in self.receipts or ev['callId'] in self.calls:
+                    state=self.client.delivery_state(data['id'],data['n'],case,ev)
+                    if state:
+                        item.update(status=state,evidence=ev)
+                    elif ev['receiptId'] in self.receipts or ev['callId'] in self.calls:
                         item.update(status='待核验',reason='调用或回执重复')
                     elif case in self.cases or self.client.duplicate(case,ev):
                         item.update(status='重复测试',reason='同一技能和题目仅可作为一个独立用例')

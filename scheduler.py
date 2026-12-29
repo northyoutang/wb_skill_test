@@ -10,6 +10,10 @@ MAX_ATTEMPTS = 4
 NETWORK_ERROR = "http_connection_failed"
 
 
+class CreditsExhausted(RuntimeError):
+    """WorkBuddy explicitly refused a request because of its credit balance."""
+
+
 def concurrency_of(config):
     value = config.get("concurrency", 1)
     if type(value) is not int or value < 1:
@@ -92,6 +96,13 @@ class Scheduler:
             elif self.active[key]["attempt"] != row["attempt"]:
                 raise RuntimeError("Conflicting attempts for " + key)
 
+        # Check all concurrent turns first. A simultaneous generic error must
+        # not hide the credit refusal, or cause another send on this account.
+        for key, state in self.active.items():
+            row = by_attempt.get((key, state["attempt"]))
+            if row and row["done"] and row.get("creditsExhausted"):
+                raise CreditsExhausted(key)
+
         for key, state in list(self.active.items()):
             attempt = state["attempt"]
             row = by_attempt.get((key, attempt))
@@ -101,10 +112,12 @@ class Scheduler:
                     raise RuntimeError("missing log " + key + "，未重新发送。请运行 check-progress.bat，核对当前 Windows 用户的 WorkBuddy 日志及迁移批次。")
                 awaiting = True
                 continue
+            if not state["paid"] and row["credits"] is not None and Decimal(str(row["credits"])) > 0:
+                raise RuntimeError("免费模型出现积分扣费，已停止新任务，请检查 WorkBuddy 账单 " + key)
             if not state.get("ack"):
                 state["ack"] = True
                 changed = True
-                info("confirmed", key, "attempt", attempt)
+                info("confirmed", key, "attempt", attempt, f"等待日志 {elapsed:.2f}s")
             if not row["done"]:
                 if elapsed >= TASK_TIMEOUT:
                     raise RuntimeError("pending " + key)
@@ -151,22 +164,60 @@ class Scheduler:
             return "send", job
         return "wait", None
 
+    def settle(self, refresh, check_stop, timeout=60):
+        """Stop dispatching. Keep missing or unfinished reservations for safe recovery."""
+        end = time.monotonic() + timeout
+        while True:
+            check_stop()
+            snapshot = refresh()
+            if snapshot["tag"] != self.tag:
+                raise RuntimeError("Batch changed while settling")
+            finished = set()
+            for row in snapshot["records"]:
+                key = row["id"]
+                if row["done"] and self.active.get(key, {}).get("attempt") == row["attempt"]:
+                    finished.add(key)
+                    # Keep network failures for observe() to schedule on resume.
+                    if row["error"] != NETWORK_ERROR or row.get("creditsExhausted"):
+                        del self.active[key]
+            self.save()
+            if not self.active.keys() - finished:
+                break
+            if time.monotonic() >= end:
+                info("仍有任务未结束或未写入日志，只处理已完成项。")
+                break
+            time.sleep(2)
+        check_stop()
 
-def run(config, limit, refresh, guard, online, prepare, send):
-    guard()
+
+def run(config, limit, refresh, guard, online, prepare, send, check_stop=lambda: None):
+    check_stop()
     snapshot = refresh()
     scheduler = Scheduler(config, snapshot["tag"])
+    try:
+        return dispatch(scheduler, limit, refresh, guard, online, prepare, send, snapshot)
+    except CreditsExhausted as exc:
+        info("WorkBuddy 积分不足，停止创建任务，等待在途任务结束，最多 60 秒。", str(exc))
+        scheduler.settle(refresh, check_stop)
+        return "credits"
+
+
+def dispatch(scheduler, limit, refresh, guard, online, prepare, send, snapshot):
     offline_until = 0
+    online_until = 0
     while True:
         guard()
         action, job = scheduler.plan(snapshot, limit)
         if action == "done":
             info("runner finished", "remaining", len(snapshot["remaining"]))
-            return
+            return "finished" if not snapshot["remaining"] else None
         if action == "send" and time.monotonic() >= offline_until:
-            if not online():
-                offline_until = time.monotonic() + 30
-            else:
+            if time.monotonic() >= online_until:
+                if online():
+                    online_until = time.monotonic() + 20
+                else:
+                    offline_until = time.monotonic() + 30
+            if time.monotonic() < online_until:
                 rate = prepare(job, snapshot["records"])
                 if rate is None:
                     # The selector now offers paid models only. Wait for bills.
@@ -181,6 +232,10 @@ def run(config, limit, refresh, guard, online, prepare, send):
                     send(job, lambda: scheduler.reserve(job, bool(rate)))
                     limit -= 1
         guard()
-        time.sleep(1 if action == "send" else 2)
+        # Wait only for the initial log before filling the next slot. When
+        # the pool is full, check for a completed task at a lower frequency.
+        awaiting = any(not state.get("ack") for state in scheduler.active.values())
+        delay = .20 if awaiting else (.60 if scheduler.active else 2)
+        time.sleep(delay)
         guard()
         snapshot = refresh()

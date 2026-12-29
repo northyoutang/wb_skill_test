@@ -5,11 +5,15 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import sys
+from types import SimpleNamespace
 import time
 import unittest
 from unittest.mock import patch
 
+import launcher
 from launcher import reset, TEXT_OUTPUTS, JSON_OUTPUTS
+from skillboard.auto import finalize
 from skillboard.evidence import extract, make_report
 from skillboard.integration import (Monitor, catalog, local_context, preflight, read,
                                     review_data, write)
@@ -172,6 +176,161 @@ class BoardTests(unittest.TestCase):
             self.assertEqual(c.flush(retry=True)['confirmed'],1)
             self.assertEqual(c.flush()['sent'],0)
         with self.assertRaises(ValueError):c.report(j['qaId'],1)
+
+    def finish(self,reason):
+        snap=self.snapshot()
+        monitor=Monitor(self.root,self.cfg,self.home)
+        try:
+            return finalize(monitor,snap,reason)
+        finally:
+            monitor.close()
+
+    def fake_api(self,op,data):
+        if op=='ping':
+            return dict(agent=self.cfg['SB_AGENT'])
+        self.assertEqual(op,'report')
+        return dict(id=data['id'],n=data['n'])
+
+    def make_plan(self, times):
+        self.cfg['times']=times
+        write(self.root/'config.json',self.cfg)
+        skills=read(SOURCE/'skills.json')
+        write(self.root/'skills.json',skills)
+        for skill in skills:
+            entry=catalog()[skill['id']]
+            path=self.home/'.workbuddy/skills'/skill['id']
+            path.mkdir(parents=True,exist_ok=True)
+            (path/'SKILL.md').write_text('test')
+            write(path/'_skillhub_meta.json',entry)
+        return self.snapshot()['remaining']
+
+    def make_turns(self,jobs):
+        for i,job in enumerate(jobs,1):
+            self.skill=catalog()[job['skill']]
+            self.generate(job,i)
+
+    def write_failure(self,job,seq,detail,code='usage_limit_exceeded'):
+        events=self.generate(job,seq)
+        events[-1].update(stopReason='error',error=dict(code=code,additionalDetails=detail))
+        (self.logs/f'{seq}.jsonl').write_text(
+            '\n'.join(json.dumps(e,ensure_ascii=False) for e in (events[0],events[-1])),encoding='utf8')
+
+    def test_automatic_completion_exactly_once_no_plaintext(self):
+        jobs=self.snapshot()['remaining']
+        self.make_turns(jobs[:1])
+        with patch.object(Client,'call',side_effect=self.fake_api) as api:
+            self.assertIn('1/2',self.finish('finished')[0])
+            api.assert_not_called()
+            self.generate(jobs[1],2)
+            self.assertIn('未达到',self.finish(None)[0])
+            api.assert_not_called()
+            self.assertEqual(self.finish('finished')[1],0)
+            self.assertEqual(api.call_count,2)
+            payload=api.call_args.args[1]
+            self.assertEqual(payload['result'],'初检符合')
+            for secret in ('固定问题','本机测试答案',self.cfg['SB_KEY'],str(self.home)):
+                self.assertNotIn(secret,json.dumps(payload,ensure_ascii=False))
+            self.assertEqual(self.finish('check')[1],0)
+            self.assertEqual(api.call_count,2)
+        stats=read(self.root/'SB-auto.json')
+        self.assertEqual(stats['statuses'],{'已提交':1,'重复测试':1})
+        self.assertEqual(stats['completed'],2)
+        self.assertEqual(len(list((self.root/'reports').glob('QA-*.json'))),1)
+
+    def test_43_completed_then_credit_exhaustion(self):
+        jobs=self.make_plan(10)
+        self.make_turns(jobs[:43])
+        with patch.object(Client,'call',side_effect=self.fake_api) as api:
+            self.assertIn('43/50',self.finish('check')[0])
+            api.assert_not_called()
+            for detail in ('429 您的使用量已超出频率限制','免费额度已用完','免费次数已用尽','可用积分：0.5'):
+                self.write_failure(jobs[43],44,detail)
+                self.assertIn('未达到',self.finish('check')[0])
+                api.assert_not_called()
+            self.write_failure(jobs[43],44,'当前账户积分已用完，请充值。')
+            self.assertTrue(self.snapshot()['records'][-1]['creditsExhausted'])
+            self.assertIn('积分耗尽',self.finish('check')[0])
+            self.assertEqual(api.call_count,6)
+            self.assertTrue(all(x.args[1]['result']=='初检异常' for x in api.call_args_list[1:]))
+        stats=read(self.root/'SB-auto.json')
+        self.assertEqual(stats['statuses'],{'已提交':5,'重复测试':38,'调用失败':1})
+        self.assertEqual(stats['completed'],43)
+        self.assertEqual(stats['confirmed'],5)
+
+    def test_credit_code_and_queue_survive_ping_failure(self):
+        jobs=self.make_plan(3)
+        self.make_turns(jobs[:5])
+        self.write_failure(jobs[5],6,'','INSUFFICIENT_CREDITS')
+        snap=self.snapshot()
+        self.assertTrue(snap['records'][-1]['creditsExhausted'])
+        self.assertEqual(snap['remaining'][0]['attempt'],2)
+        with patch.object(Client,'call',side_effect=OSError('offline')) as api:
+            self.assertEqual(self.finish('credits')[1],2)
+            self.assertEqual(api.call_count,1)
+        self.assertEqual(read(self.root/'SB-auto.json')['pending'],5)
+        reset(self.root,self.cfg['SB_AGENT'],self.home)
+        with patch.object(Client,'call',side_effect=self.fake_api) as api:
+            c=Client(self.cfg,self.home)
+            self.addCleanup(c.db.close)
+            self.assertEqual(c.status()['pending'],5)
+            self.assertEqual(c.flush()['confirmed'],5)
+            self.assertEqual(api.call_count,6)
+
+    def test_missing_rule_or_invalid_evidence_is_not_submitted(self):
+        settings=read(self.root/'skills.json')
+        settings[0].pop('re')
+        write(self.root/'skills.json',settings)
+        jobs=self.snapshot()['remaining']
+        self.make_turns(jobs)
+        with patch.object(Client,'call') as api:
+            self.finish('finished')
+            self.assertEqual(read(self.root/'SB-auto.json')['statuses']['待验收'],1)
+            write(self.meta,dict(self.skill,version='wrong'))
+            self.finish('finished')
+            self.assertEqual(read(self.root/'SB-auto.json')['statuses'],{'待核验':2})
+            api.assert_not_called()
+
+    def test_launch_stop_resume_and_finish_without_real_client(self):
+        self.make_turns(self.snapshot()['remaining'])
+        self.addCleanup(os.chdir,Path.cwd())
+        fake_windows={'win32event':SimpleNamespace(CreateMutex=lambda *a:object()),
+                      'win32api':SimpleNamespace(GetLastError=lambda:0)}
+        with patch.dict(os.environ,self.env), patch.dict(sys.modules,fake_windows), \
+             patch.object(launcher,'ROOT',self.root), patch.object(Path,'home',return_value=self.home), \
+             patch.object(Client,'call',side_effect=self.fake_api) as api, \
+             patch.object(launcher.runpy,'run_path',side_effect=[SystemExit(),{'finish_reason':'finished'}]) as runner:
+            with patch.object(sys,'argv',['launcher.py','--resume']):
+                self.assertEqual(launcher.main(),0)
+            self.assertEqual([x.args[0] for x in api.call_args_list],['ping'])
+            with patch.object(sys,'argv',['launcher.py','--resume']):
+                self.assertEqual(launcher.main(),0)
+            with patch.object(sys,'argv',['launcher.py','--finish']):
+                self.assertEqual(launcher.main(),0)
+            self.assertEqual(runner.call_count,2)
+            self.assertEqual([x.args[0] for x in api.call_args_list].count('report'),1)
+
+    def test_manual_draft_is_not_sent_and_rejection_stops_batch(self):
+        jobs=self.make_plan(1)
+        self.make_turns(jobs)
+        row=self.snapshot()['records'][0]
+        job=next(j for j in jobs if j['id']==row['id'])
+        data,ev,case=review_data(self.root,self.cfg,self.home,row,job,catalog())
+        payload=make_report(data,ev,catalog()[job['skill']],'初检符合','手工草稿',self.cfg['SB_KEY'])
+        client=Client(self.cfg,self.home)
+        self.addCleanup(client.db.close)
+        client.save(payload,case,ev)
+        with patch.object(Client,'call',side_effect=[{'agent':self.cfg['SB_AGENT']},Rejected('HTTP 400')]) as api:
+            self.assertEqual(self.finish('finished')[1],2)
+            self.assertNotEqual(api.call_args.args[1]['id'],payload['id'])
+            self.assertEqual(api.call_count,2)
+        self.assertEqual(client.status(),dict(prepared=5,confirmed=0,pending=4,errors=1))
+        with patch.object(Client,'call',side_effect=self.fake_api) as api:
+            self.assertEqual(client.flush()['sent'],0)
+            self.assertEqual(client.flush(retry=True)['sent'],4)
+            self.assertEqual(client.status()['confirmed'],4)
+            self.assertEqual(self.finish('check')[1],0)
+            self.assertEqual(api.call_count,6)
+        self.assertEqual(read(self.root/'SB-auto.json')['statuses'],{'已提交':4,'已保存':1})
 
     def test_wrong_response_id(self):
         c=Client(self.cfg,self.home)

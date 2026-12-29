@@ -70,6 +70,21 @@ class SkillsTest(unittest.TestCase):
         self.assertEqual(self.read("records.json")[0]["id"],"CXE-500")
         self.assertEqual(len(self.read("remaining.json")),2499)
 
+    def test_poll_matches_snapshot_without_regenerating_reports(self):
+        self.write("skills.json",[skill(1),skill(2)])
+        task=json.loads(self.invoke("--snapshot"))["remaining"][0]
+        checked=["jobs.json","remaining.json","records.json","进度.md","WB700-live.csv"]
+        before=[(self.root/name).read_bytes() for name in checked]
+        entry=dict(type="message",role="user",timestamp=int(time.time()*1000),
+                   content=[dict(text=task["prompt"])])
+        path=self.logs/"new.jsonl"
+        path.write_text(json.dumps(entry,ensure_ascii=False),encoding="utf8")
+        poll=json.loads(self.invoke("--snapshot","--poll"))
+        self.assertEqual(poll["records"][0]["id"],task["id"])
+        self.assertEqual(before,[(self.root/name).read_bytes() for name in checked])
+        self.assertEqual(poll,json.loads(self.invoke("--snapshot")))
+        self.assertNotEqual(self.read("records.json"),[])
+
     def test_repeat_one_question_per_skill(self):
         items = [skill(1),skill(2)]
         self.write("skills.json",items)

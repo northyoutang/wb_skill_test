@@ -72,6 +72,20 @@ function save(name,data){
  fs.writeFileSync(temp,JSON.stringify(data,null,2))
  fs.renameSync(temp,file)
 }
+// Inspect the failed terminal event only. Chat text, zero task cost, HTTP 429,
+// free-model quotas and this runner's spending cap do not identify a zero balance.
+function creditFailure(terminal){
+ const error=terminal.error
+ const codes=[error?.code,error?.businessCode,terminal.stopReason]
+ const code=/^(?:(?:insufficient|not_enough|no)_credits?(?:_balance|_left)?|credits?(?:_balance)?_(?:exhausted|insufficient|not_enough|depleted|used_up|run_out))$/i
+ if(codes.some(c=>code.test(c)))return true
+ const detail=[error?.message,error?.additionalDetails,typeof error==='string'?error:'',terminal.message]
+   .filter(t=>typeof t==='string').join(' ').replace(/\s+/g,' ')
+ const exhausted=/(?<!免费)(?<!赠送)积分(?:余额|余量)?\s*(?:已全部|已经|已)?(?:不足|耗尽|用尽|用完|消耗完|为零)|已(?:用完|用尽|耗尽)(?:全部|所有|账户)?积分/
+ const zero=/(?:(?:账户|帐户|可用|剩余|当前)积分(?:余额)?|积分余额)\s*(?:为|[:：])?\s*0(?:\.0+)?(?![\d.])/
+ const english=/(?:insufficient|not enough|no available) (?:account )?credits?\b|\bcredits? (?:balance )?(?:(?:has been|is|are|have been) )?(?:insufficient|exhausted|depleted|used up)\b|\bout of credits\b/i
+ return exhausted.test(detail)||zero.test(detail)||english.test(detail)
+}
 function readLog(log){
  const raw=fs.readFileSync(log,'utf8')
  if(!raw.includes('【CX'))return null
@@ -114,9 +128,11 @@ function readLog(log){
  const model=usage[0]?.providerData.model
  const terminal=events.findLast(e=>e.type==='acp-terminal-state')
  const done=!!terminal&&events.indexOf(terminal)>events.findLastIndex(e=>e.role==='user')
- const error=done&&terminal.stopReason!=='end_turn'?(terminal.error?.code||terminal.stopReason):''
+ const error=done&&terminal.stopReason!=='end_turn'?(terminal.error?.code||terminal.stopReason||'failed'):''
+ const creditsExhausted=!!error && (!terminal.sessionId||terminal.sessionId===user.sessionId) &&
+   creditFailure(terminal) && (!batch.board||input[0].startsWith(byId.get(id)?.prompt))
  if(error||!done||/^Connection interrupted/i.test(answer))answer=''
- return {error,id,skill,model,credits,done,input:input[0].split('</user_query>')[0],time:new Date(user.timestamp).toISOString(),count:ok.size,receipt:[...ok.values()].join('|'),answer,log}
+ return {error,creditsExhausted,id,skill,model,credits,done,input:input[0].split('</user_query>')[0],time:new Date(user.timestamp).toISOString(),count:ok.size,receipt:[...ok.values()].join('|'),answer,log}
 }
 if(process.argv.includes('--test')){require('./WB700-check.cjs')({fs,path,keys,readLog});process.exit(0)}
 const handoff=process.argv.includes('--handoff')
@@ -135,7 +151,7 @@ for(const dir of fs.existsSync(root)?fs.readdirSync(root):[]){
  if(!date && !fs.lstatSync(path.join(root,dir)).isDirectory())continue
  if(date && process.argv.includes('--snapshot') && date[1]<firstDay && !cachedDirs.has(dir))continue
  for(const file of fs.readdirSync(path.join(root,dir)).filter(f=>f.endsWith('.jsonl'))){
- const log=path.join(root,dir,file),stat=fs.statSync(log),stamp='skills-v2-'+batch.tag+'-'+stat.size+'-'+stat.mtimeMs
+ const log=path.join(root,dir,file),stat=fs.statSync(log),stamp='skills-v3-'+batch.tag+'-'+stat.size+'-'+stat.mtimeMs
  if(stat.mtimeMs<batch.start)continue
  if(cache[log]?.stamp!==stamp){reads++;cache[log]={stamp,row:readLog(log)}}
  const row=cache[log].row
@@ -169,7 +185,8 @@ records.sort((a,b)=>a.time.localeCompare(b.time))
 const tries=new Map(),seen=new Set()
 for(const r of records){
  r.attempt=(tries.get(r.id)||0)+1;tries.set(r.id,r.attempt)
- if(r.error!=='http_connection_failed')seen.add(r.id)
+ // A rejected request with no invocation or charge can be retried after a top-up.
+ if(r.error!=='http_connection_failed'&&!(r.creditsExhausted&&!r.count&&!r.credits))seen.add(r.id)
 }
 
 const remaining=jobs.filter(j=>!seen.has(j.id)).map(j=>({...j,attempt:(tries.get(j.id)||0)+1})).sort((a,b)=>b.attempt-a.attempt)
@@ -207,20 +224,26 @@ if(check||handoff){
  }
  process.exit(0)
 }
-const summary=skills.map(({name,id:skill})=>{
- const rows=records.filter(r=>r.skill===skill),pending=remaining.filter(j=>j.skill===skill)
- return {name,skill,submitted:rows.length,calls:rows.reduce((s,r)=>s+r.count,0),passed:new Set(rows.filter(r=>r.result==='通过').map(r=>r.id)).size,left:pending.length,next:pending[0]?.id}
-})
-save('WB700-cache',cache)
-save('records',records)
-save('jobs',jobs)
-save('remaining',remaining)
-save('WB700-summary',summary)
-save('WB700-batches',skills.flatMap(({id})=>{
- const group=remaining.filter(j=>j.skill===id)
- return Array.from({length:Math.ceil(group.length/5)},(_,i)=>group.slice(i*5,i*5+5).map(j=>j.id))
-}))
-require('./WB-report.cjs')(records,summary,remaining,{times,concurrency})
+// The launcher polls for acknowledgements frequently. Keep durable log
+// identities but leave CSV, Markdown and full JSON regeneration to snapshots.
+const polling=process.argv.includes('--snapshot') && process.argv.includes('--poll')
+if(!polling||reads)save('WB700-cache',cache)
+let summary
+if(!polling){
+ summary=skills.map(({name,id:skill})=>{
+  const rows=records.filter(r=>r.skill===skill),pending=remaining.filter(j=>j.skill===skill)
+  return {name,skill,submitted:rows.length,calls:rows.reduce((s,r)=>s+r.count,0),passed:new Set(rows.filter(r=>r.result==='通过').map(r=>r.id)).size,left:pending.length,next:pending[0]?.id}
+ })
+ save('records',records)
+ save('jobs',jobs)
+ save('remaining',remaining)
+ save('WB700-summary',summary)
+ save('WB700-batches',skills.flatMap(({id})=>{
+  const group=remaining.filter(j=>j.skill===id)
+  return Array.from({length:Math.ceil(group.length/5)},(_,i)=>group.slice(i*5,i*5+5).map(j=>j.id))
+ }))
+ require('./WB-report.cjs')(records,summary,remaining,{times,concurrency})
+}
 // Use a single snapshot so a manual report refresh can't mix two generations.
 if(process.argv.includes('--snapshot')){
  process.stdout.write(JSON.stringify({tag:batch.tag,records,remaining}))

@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from scheduler import Scheduler, check_paid, concurrency_of, run, NETWORK_ERROR
+from scheduler import CreditsExhausted, Scheduler, check_paid, concurrency_of, run, NETWORK_ERROR
 
 SOURCE = Path(__file__).resolve().parent
 CONFIG = {"budget": 2000, "concurrency": 2, "times": 1, "allowPaid": False}
@@ -109,6 +109,36 @@ class OfflineTests(unittest.TestCase):
         self.assertEqual(self.scheduler().plan(snapshot([row("A")], [job("B")]), 1)[0], "wait")
         with self.assertRaisesRegex(RuntimeError, "unsettled paid"):
             s.plan(snapshot([row("A", True, NETWORK_ERROR, None)], [job("B")]), 1)
+
+    def test_credit_refusal_drains_late_completion_without_more_sends(self):
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.root)
+        s = self.scheduler()
+        s.reserve(job('A'), False)
+        s.reserve(job('B'), False)
+        refusal = dict(row('B',True,'credit_not_enough'),creditsExhausted=True)
+        busy = snapshot([row('A'),refusal],[job('B',2),job('C')])
+        settled = snapshot([row('A',True),refusal],busy['remaining'])
+        responses = iter([busy,busy,settled])
+        with patch('scheduler.time.sleep') as sleep:
+            self.assertEqual(run(CONFIG, 3, lambda: next(responses), lambda: None,
+                                 self.fail, self.fail, self.fail), 'credits')
+            sleep.assert_called_once()
+        self.assertFalse(self.scheduler().active)
+        self.assertEqual(self.scheduler().plan(settled,1)[0],'send')
+
+    def test_credit_dialog_and_manual_stop(self):
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.root)
+        def dialog():
+            raise CreditsExhausted('dialog')
+        def manual():
+            raise SystemExit()
+        def refresh():
+            return snapshot([], [job('A')])
+        self.assertEqual(run(CONFIG, 2, refresh, dialog, self.fail, self.fail, self.fail), 'credits')
+        with self.assertRaises(SystemExit):
+            run(CONFIG, 2, refresh, manual, self.fail, self.fail, self.fail)
 
     def test_real_parser_serial(self):
         self.run_batch(1)
