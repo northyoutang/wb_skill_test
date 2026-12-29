@@ -132,6 +132,46 @@ class SkillsTest(unittest.TestCase):
         self.assertEqual(self.read("jobs.json")[0]["id"],"CXB-001")
         self.assertEqual(self.read("batch.json")["tag"],"test")
 
+    def test_handoff_without_old_logs(self):
+        self.write("skills.json",[skill(1)])
+        self.write("config.json",dict(times=18))
+        self.write("batch.json",dict(tag="move",start=0,skillIds=["old"+str(i) for i in range(7)]+["skill-1"]))
+        self.invoke()
+        j=self.read("jobs.json")[16]
+        self.assertEqual(j["id"],"CXH-017")
+        log=self.logs/"one.jsonl"
+        events=[
+            dict(type="message",role="user",timestamp=int(time.time()*1000),content=[dict(text=j["prompt"])]),
+            dict(type="function_call",name="Skill",arguments=dict(skill=j["skill"]),callId="x"),
+            dict(type="function_call_result",callId="x",id="r",status="completed",
+                 output=dict(text="Base directory for this skill: C:/skills/"+j["skill"])),
+            dict(type="message",role="assistant",content=[dict(text="private test answer")],
+                 providerData=dict(rawUsage=dict(credit=2),model="test")),
+            dict(type="acp-terminal-state",stopReason="end_turn")]
+        log.write_text("\n".join(json.dumps(e,ensure_ascii=False) for e in events),encoding="utf8")
+        self.invoke()
+        self.write("WB-active.json",dict(tag="move",active={j["id"]:dict(attempt=1,ack=True,paid=False)},retry_at={}))
+        self.invoke("--handoff")
+        exported=self.read("batch-transfer.json")
+        self.assertNotIn("private test answer",json.dumps(exported))
+        self.assertNotIn("one.jsonl",json.dumps(exported))
+        log.rename(self.root/"saved-one.jsonl")
+        blocked=subprocess.run(["node","WB700.cjs","--snapshot"],cwd=self.root,env=self.env,
+                               capture_output=True,encoding="utf8")
+        self.assertNotEqual(blocked.returncode,0)
+        self.assertIn("CXH-017",blocked.stderr)
+        self.write("batch.json",exported)
+        snapshot=json.loads(self.invoke("--snapshot"))
+        self.assertEqual(len(snapshot["remaining"]),17)
+        self.assertNotIn("CXH-017",[s["id"] for s in snapshot["remaining"]])
+        self.assertTrue(snapshot["records"][0]["imported"])
+        self.assertEqual(snapshot["records"][0]["credits"],2)
+        (self.root/"saved-one.jsonl").rename(log)
+        self.invoke()
+        local=self.read("records.json")
+        self.assertEqual(len(local),1)
+        self.assertEqual(local[0]["answer"],"private test answer")
+
 
 if __name__=="__main__":
     unittest.main()

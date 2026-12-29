@@ -1,0 +1,142 @@
+[
+  {
+    "name": "软件著作权登记材料编制",
+    "author": "风归岸",
+    "key": "software-copyright-dossier",
+    "version": "1.0.0",
+    "skillId": "skill_2137505245159870464"
+  },
+  {
+    "name": "Word专业排版大师",
+    "author": "风归岸",
+    "key": "word-professional-layout",
+    "version": "1.0.0",
+    "skillId": "skill_2137505214870278144"
+  },
+  {
+    "name": "学术论文撰写与逐稿修订",
+    "author": "风归岸",
+    "key": "evidence-led-journal-manuscript-editor",
+    "version": "1.0.0",
+    "skillId": "skill_2137505191674580992"
+  },
+  {
+    "name": "AI编程质检官",
+    "author": "Mr视界之外",
+    "key": "lean-code-guard",
+    "version": "5.4.6",
+    "skillId": "skill_2137504687510319104"
+  },
+  {
+    "name": "跨境选品与店铺运营",
+    "author": "Mr视界之外",
+    "key": "crossborder-product-desk",
+    "version": "2.4.6",
+    "skillId": "skill_2137504675797770240"
+  },
+  {
+    "name": "家长会PPT与发言稿",
+    "author": "技用派",
+    "key": "jyp-edu-family-meeting",
+    "version": "1.0.0",
+    "skillId": "skill_2136256352414904320"
+  },
+  {
+    "name": "作业批量批改助手",
+    "author": "技用派",
+    "key": "jyp-edu-homework-review",
+    "version": "1.0.0",
+    "skillId": "skill_2136256335210594304"
+  },
+  {
+    "name": "试卷一键生成讲评课件",
+    "author": "技用派",
+    "key": "jyp-edu-exam-explain",
+    "version": "1.0.0",
+    "skillId": "skill_2136256316011798528"
+  },
+  {
+    "name": "互动式HTML课件制作",
+    "author": "技用派",
+    "key": "jyp-edu-interactive-class",
+    "version": "1.0.0",
+    "skillId": "skill_2136256302532771840"
+  },
+  {
+    "name": "班主任期末评语批量撰写与校对",
+    "author": "技用派",
+    "key": "jyp-edu-term-comments",
+    "version": "1.0.0",
+    "skillId": "skill_2136256287545798656"
+  },
+  {
+    "name": "AI智能出题与组卷",
+    "author": "技用派",
+    "key": "jyp-edu-exam-blueprint",
+    "version": "1.0.0",
+    "skillId": "skill_2136256273325879296"
+  },
+  {
+    "name": "教案批量编写与排版",
+    "author": "技用派",
+    "key": "jyp-edu-lesson-batch",
+    "version": "1.0.0",
+    "skillId": "skill_2136256259313938432"
+  },
+  {
+    "name": "学生成绩Excel分析",
+    "author": "技用派",
+    "key": "jyp-edu-grade-insights",
+    "version": "1.0.0",
+    "skillId": "skill_2136256246764580864"
+  },
+  {
+    "name": "教师职称评审材料助手",
+    "author": "技用派",
+    "key": "jyp-edu-teacher-portfolio",
+    "version": "1.0.0",
+    "skillId": "skill_2136256227106603008"
+  },
+  {
+    "name": "商务标编制与资质材料组卷",
+    "author": "技用派",
+    "key": "jyp-bid-dossier",
+    "version": "1.0.0",
+    "skillId": "skill_2135895344269197312"
+  },
+  {
+    "name": "家装户型分析与室内布局设计",
+    "author": "技用派",
+    "key": "jyp-room-planner",
+    "version": "1.0.0",
+    "skillId": "skill_2135895263726170112"
+  },
+  {
+    "name": "施工组织设计与进度计划编制",
+    "author": "技用派",
+    "key": "jyp-site-schedule",
+    "version": "1.0.0",
+    "skillId": "skill_2135895198673801216"
+  },
+  {
+    "name": "经营月报与汇报PPT生成",
+    "author": "技用派",
+    "key": "jyp-month-deck",
+    "version": "1.0.0",
+    "skillId": "skill_2135895012966391808"
+  },
+  {
+    "name": "商业营销落地页制作",
+    "author": "技用派",
+    "key": "jyp-campaign-page",
+    "version": "1.0.0",
+    "skillId": "skill_2135894945258147840"
+  },
+  {
+    "name": "产品原型与交互界面设计",
+    "author": "技用派",
+    "key": "jyp-click-flow",
+    "version": "1.0.0",
+    "skillId": "skill_2135894882624200704"
+  }
+]

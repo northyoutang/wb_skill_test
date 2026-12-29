@@ -10,8 +10,10 @@ if type(cap)!=int or not 1<=cap<=2000:raise ValueError('budget: 1..2000')
 concurrency_of(config)
 u.SetGlobalSearchTimeout(1)
 import win32event
-lock=win32event.CreateMutex(None,False,r'Local\WB700Runner')
-if api.GetLastError()==183:raise RuntimeError('already running')
+if '_launcher_lock' not in globals():
+ raise SystemExit('请双击 start.bat 新建批次，或用 resume.bat 续跑。')
+from skillboard.integration import Monitor,read
+monitor=Monitor(Path.cwd(),config) if read(Path('batch.json')).get('board') else None
 w=wait_for_window()
 h=w.NativeWindowHandle
 print(h,g.GetWindowRect(h),flush=True)
@@ -137,8 +139,11 @@ def send(j,reserve):
  info(j['id'],'submitted')
 
 def refresh():
- result=subprocess.run(['node','WB700.cjs','--snapshot'],check=True,stdout=subprocess.PIPE)
- return json.loads(result.stdout)
+ result=subprocess.run(['node','WB700.cjs','--snapshot'],stdout=subprocess.PIPE)
+ if result.returncode:raise SystemExit('读取进度失败，已停止。请运行 check-progress.bat 检查日志和批次。')
+ snapshot=json.loads(result.stdout)
+ if monitor:monitor.collect(snapshot)
+ return snapshot
 
 import socket,ssl
 def online():
@@ -156,4 +161,6 @@ def prepare(j,rows):
  return rate
 
 if __name__=='__main__':
- run(config,int(sys.argv[1]) if len(sys.argv)>1 else sys.maxsize,refresh,guard,online,prepare,send)
+ try:run(config,sys.maxsize,refresh,guard,online,prepare,send)
+ finally:
+  if monitor:monitor.close()

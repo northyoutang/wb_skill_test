@@ -36,3 +36,19 @@ Desktop.ini
 # 临时文件
 *.tmp
 *.bak
+# Local settings and run artifacts
+/config.json
+/.wbvenv/
+/reports/
+/SB-*.json
+/batch*.json
+/WB-active.json
+/WB.stop
+/records.json
+/jobs.json
+/remaining.json
+/WB700-*.json
+/WB700-live.csv
+/进度.md
+/skills.before-*.json
+*.sqlite3*

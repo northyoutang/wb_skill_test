@@ -3,7 +3,10 @@ const {loadSkills,letterCode,buildJobs}=require('./skill-config.cjs')
 const test=process.argv.includes('--test')
 const preview=process.argv.includes('--check-skills')
 const batchFile=path.join(__dirname,'batch.json')
-const {times,concurrency=1}=require('./config.json')
+let settings
+try{settings=JSON.parse(fs.readFileSync(path.join(__dirname,'config.json'),'utf8').replace(/^\uFEFF/,''))}
+catch{console.error('config.json 无法读取或格式有误，请检查 JSON。');process.exit(1)}
+const {times,concurrency=1}=settings
 const MAX_TIMES=500
 if(!Number.isInteger(times)||times<1||times>MAX_TIMES){
  console.error(`config.json 中的 times 必须是 1 到 ${MAX_TIMES} 之间的整数，当前值为 ${JSON.stringify(times)}。`)
@@ -29,6 +32,16 @@ function plan(){
  }
  for(const key of keys)if(!ids.includes(key))ids.push(key)
  const jobs=buildJobs(skills,times,batch.tag,ids)
+ if(batch.board){
+  // One WorkBuddy session ID in the input for each test case, stable across restarts.
+  // Keep the short local ID for scheduling, retry tracking, and existing CSV consumers.
+  const {createHash}=require('node:crypto')
+  for(const j of jobs){
+   const token=createHash('sha256').update(batch.board.run+'|'+j.id).digest('hex').slice(0,32)
+   j.qaId='QA-'+token
+   j.prompt='【'+j.qaId+'】'+j.prompt
+  }
+ }
  if(preview){
   console.log('已启用 '+skills.length+' 个技能，每项 '+times+' 次，共 '+jobs.length+' 条任务。')
   for(const [i,s] of skills.entries()){
@@ -73,7 +86,7 @@ function readLog(log){
   }
  }
  const user=events.find(e=>e.type==='message'&&e.role==='user')
- const input=user?.content.map(c=>c.text).join('\n').match(/【(CX([A-Z]+)-\d{3})】[^\n]*/)
+ const input=user?.content.map(c=>c.text).join('\n').match(/(?:【QA-[0-9a-f]{32}】)?【(CX([A-Z]+)-\d{3})】[^\n]*/)
  if(!input||(!test&&!input[0].includes('】'+batch.tag+' ')))return null
  const id=input[1],skill=skillByCode.get(input[2])
  if(!skill)return null
@@ -103,18 +116,26 @@ function readLog(log){
  const done=!!terminal&&events.indexOf(terminal)>events.findLastIndex(e=>e.role==='user')
  const error=done&&terminal.stopReason!=='end_turn'?(terminal.error?.code||terminal.stopReason):''
  if(error||!done||/^Connection interrupted/i.test(answer))answer=''
- return {error,id,skill,model,credits,done,input:input[0],time:new Date(user.timestamp).toISOString(),count:ok.size,receipt:[...ok.values()].join('|'),answer,log}
+ return {error,id,skill,model,credits,done,input:input[0].split('</user_query>')[0],time:new Date(user.timestamp).toISOString(),count:ok.size,receipt:[...ok.values()].join('|'),answer,log}
 }
 if(process.argv.includes('--test')){require('./WB700-check.cjs')({fs,path,keys,readLog});process.exit(0)}
+const handoff=process.argv.includes('--handoff')
+const check=process.argv.includes('--check-progress')
+function stop(reason){
+ console.error('暂停提交。'+reason)
+ process.exit(1)
+}
+if(!fs.existsSync(root)&&!check)stop('找不到 '+root+'。请先用当前 Windows 用户打开并登录 WorkBuddy 桌面客户端，确认日志目录。')
 let reads=0
 // Each new task creates a date-stamped project. Always retain previously matched paths.
 const cachedDirs=new Set(Object.entries(cache).filter(([,entry])=>entry.row).map(([file])=>path.basename(path.dirname(file))))
 const firstDay=new Date(batch.start-86400000).toISOString().slice(0,10)
-for(const dir of fs.readdirSync(root)){
+for(const dir of fs.existsSync(root)?fs.readdirSync(root):[]){
  const date=/-WorkBuddy-(\d{4}-\d\d-\d\d)-/.exec(dir)
- if(!date || (process.argv.includes('--snapshot') && date[1]<firstDay && !cachedDirs.has(dir)))continue
+ if(!date && !fs.lstatSync(path.join(root,dir)).isDirectory())continue
+ if(date && process.argv.includes('--snapshot') && date[1]<firstDay && !cachedDirs.has(dir))continue
  for(const file of fs.readdirSync(path.join(root,dir)).filter(f=>f.endsWith('.jsonl'))){
- const log=path.join(root,dir,file),stat=fs.statSync(log),stamp='skills-v1-'+batch.tag+'-'+stat.size+'-'+stat.mtimeMs
+ const log=path.join(root,dir,file),stat=fs.statSync(log),stamp='skills-v2-'+batch.tag+'-'+stat.size+'-'+stat.mtimeMs
  if(stat.mtimeMs<batch.start)continue
  if(cache[log]?.stamp!==stamp){reads++;cache[log]={stamp,row:readLog(log)}}
  const row=cache[log].row
@@ -125,8 +146,24 @@ for(const dir of fs.readdirSync(root)){
  else if(row.count&&row.answer&&j&&row.input.includes(j.prompt)){
  result=!j.re?'待人工复核':new RegExp(j.re,'i').test(row.answer.replace(/[\s*]/g,''))?'初检符合，待复核':'初检异常，待复核'
  }
- records.push({...row,expected:verified?.expected||j?.expected,model:row.model||verified?.model||'待核验',result})
+ records.push({...row,qaId:j?.qaId,expected:verified?.expected||j?.expected,model:row.model||verified?.model||'待核验',result})
  }}
+// A handoff carries confirmed completions only. Never use a pending reservation
+// as evidence of success. A local copy of the same event takes precedence.
+const local=new Map(records.map(r=>[r.id+'|'+r.time,r]))
+const imported=new Set()
+for(const saved of batch.completed??[]){
+ const {id,skill,time,credits,count,model}=saved
+ const code=/^CX([A-Z]+)-\d{3}$/.exec(id)?.[1]
+ if(imported.has(id)||!code||skillByCode.get(code)!==skill||
+    !Number.isFinite(Date.parse(time))||!Number.isFinite(credits)||credits<0||
+    !Number.isSafeInteger(count)||count<1)stop('批次迁移记录无效，请恢复原始 batch.json。')
+ imported.add(id)
+ if(local.has(id+'|'+time))continue
+ records.push({id,skill,time,credits,count,model,done:true,error:'',imported:true,
+   answer:'',receipt:'',log:'',input:'',expected:byId.get(id)?.expected,
+   result:'已迁移完成记录，原始回复留在原机'})
+}
 if(reviewed.some(x=>!records.some(r=>r.id===x.id)))throw Error('历史记录不完整，保留上次队列')
 records.sort((a,b)=>a.time.localeCompare(b.time))
 const tries=new Map(),seen=new Set()
@@ -136,6 +173,40 @@ for(const r of records){
 }
 
 const remaining=jobs.filter(j=>!seen.has(j.id)).map(j=>({...j,attempt:(tries.get(j.id)||0)+1})).sort((a,b)=>b.attempt-a.attempt)
+const activeFile=path.join(__dirname,'WB-active.json')
+const state=fs.existsSync(activeFile)?JSON.parse(fs.readFileSync(activeFile)):null
+if(state&&state.tag!==batch.tag)stop('待确认任务与批次不一致，请解压到新目录，勿混用不同批次的文件。')
+for(const [key,entry] of Object.entries(state?.active||{})){
+ const known=records.find(r=>r.id===key&&r.attempt===entry.attempt)
+ if(!known&&(entry.ack||check||handoff)){
+  stop('找不到 '+key+' 第 '+entry.attempt+' 次的日志。检查 '+root+' 和批次 '+batch.tag+'。换机请从原电脑导出已核对的进度，勿删除 WB-active.json 强行重发。')
+ }
+}
+// An older copy may have only the cache and no active task. Fail closed
+// instead of replacing the old queue with an empty history.
+const matched=new Set(records.map(r=>r.id+'|'+r.time))
+for(const {row} of Object.values(cache)){
+ if(row?.input?.includes('【'+row.id+'】'+batch.tag+' ')&&!matched.has(row.id+'|'+row.time)){
+  stop('当前电脑缺少 '+row.id+' 的原始记录。请在原机运行 export-progress.bat 后迁移。')
+ }
+}
+if(check||handoff){
+ console.log('批次 '+batch.tag+'，计划 '+jobs.length+' 条，已完成 '+records.filter(r=>r.done&&!r.error).length+
+   ' 条，迁移记录 '+records.filter(r=>r.imported).length+' 条，执行中 '+records.filter(r=>!r.done).length+
+   ' 条，剩余 '+remaining.length+' 条。下一条 '+(remaining[0]?.id||'无')+'。')
+ if(!fs.existsSync(root))console.log('尚未找到 '+root+'，启动前请确认 WorkBuddy 已登录并能生成本地日志。')
+ if(handoff){
+  const problem=records.find(r=>!r.done||r.error||r.attempt!==1||!r.count||!Number.isFinite(r.credits)||
+     (!r.imported&&(!r.answer||!r.receipt)))
+  if(problem)stop(problem.id+' 涉及未完成、重试或缺少回执的任务，请先在原电脑核对。未写入迁移文件。')
+  if(!records.length)stop('原电脑没有可迁移的已完成任务。')
+  const completed=records.map(({id,skill,time,credits,count,model})=>({id,skill,time,credits,count,model}))
+  const {board,...portable}=batch
+  save('batch-transfer',{...portable,completed})
+  console.log('已生成 batch-transfer.json，仅供同一批次换机续跑。')
+ }
+ process.exit(0)
+}
 const summary=skills.map(({name,id:skill})=>{
  const rows=records.filter(r=>r.skill===skill),pending=remaining.filter(j=>j.skill===skill)
  return {name,skill,submitted:rows.length,calls:rows.reduce((s,r)=>s+r.count,0),passed:new Set(rows.filter(r=>r.result==='通过').map(r=>r.id)).size,left:pending.length,next:pending[0]?.id}
@@ -149,7 +220,7 @@ save('WB700-batches',skills.flatMap(({id})=>{
  const group=remaining.filter(j=>j.skill===id)
  return Array.from({length:Math.ceil(group.length/5)},(_,i)=>group.slice(i*5,i*5+5).map(j=>j.id))
 }))
-require('./WB-report.cjs')(records,summary,remaining)
+require('./WB-report.cjs')(records,summary,remaining,{times,concurrency})
 // Use a single snapshot so a manual report refresh can't mix two generations.
 if(process.argv.includes('--snapshot')){
  process.stdout.write(JSON.stringify({tag:batch.tag,records,remaining}))

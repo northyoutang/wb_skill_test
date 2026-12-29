@@ -98,7 +98,7 @@ class Scheduler:
             elapsed = now - self.started.setdefault(key, now)
             if row is None:
                 if elapsed >= ACK_TIMEOUT or state.get("ack"):
-                    raise RuntimeError("missing log " + key + " - inspect WB-active.json")
+                    raise RuntimeError("missing log " + key + "，未重新发送。请运行 check-progress.bat，核对当前 Windows 用户的 WorkBuddy 日志及迁移批次。")
                 awaiting = True
                 continue
             if not state.get("ack"):
@@ -116,7 +116,7 @@ class Scheduler:
                 if attempt >= MAX_ATTEMPTS:
                     raise RuntimeError("repeated failure " + key)
                 self.retry_at[key] = time.time() + 30 * attempt
-            elif row["error"] or not row["answer"] or not row["count"] or row["credits"] is None:
+            elif row["error"] or (not row.get("imported") and not row["answer"]) or not row["count"] or row["credits"] is None:
                 # The terminal log already excludes this ID from the queue.
                 # Stop for inspection once and resume the other IDs on restart.
                 del self.active[key]
