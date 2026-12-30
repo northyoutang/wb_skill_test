@@ -26,10 +26,15 @@ def spending(rows):
                Decimal(0))
 
 
+def quota_refusal(row):
+    return (row.get("quotaToken") and row["done"] and row["error"] == "usage_limit_exceeded"
+            and not row.get("creditsExhausted") and not row["count"] and row["credits"] in (None, 0))
+
+
 def check_paid(rows, budget):
     if any(not r["done"] for r in rows):
         raise RuntimeError("unsettled billing")
-    if any(r["credits"] is None and not (r["error"] == NETWORK_ERROR and not r["count"])
+    if any(r["credits"] is None and not quota_refusal(r) and not (r["error"] == NETWORK_ERROR and not r["count"])
            for r in rows):
         raise RuntimeError("missing bill")
     if spending(rows) >= budget - 100:
@@ -44,6 +49,7 @@ class Scheduler:
     def __init__(self, config, tag, path=Path("WB-active.json")):
         self.limit = concurrency_of(config)
         self.budget = config["budget"]
+        self.hy_credits = config.get("hy41UseCreditsOnLimit") is True
         self.tag = tag
         self.path = path
         self.active = {}
@@ -66,11 +72,15 @@ class Scheduler:
         temp.write_text(json.dumps(state, indent=2), encoding="utf-8")
         temp.replace(self.path)
 
-    def reserve(self, job, paid):
+    def reserve(self, job, paid, *, hy=False, quota_token=None):
         key = job["id"]
         if key in self.active or len(self.active) >= self.limit or (paid and self.active):
             raise RuntimeError("No free slot for " + key)
         self.active[key] = dict(attempt=job["attempt"], paid=paid)
+        if self.hy_credits and hy:
+            self.active[key]["hy"] = True
+        if quota_token:
+            self.active[key]["continuing"] = quota_token
         self.retry_at.pop(key, None)
         self.started[key] = time.monotonic()
         self.save()
@@ -85,6 +95,19 @@ class Scheduler:
         now = time.monotonic()
         changed = False
         awaiting = False
+        # A credit confirmation can append to the failed turn or create
+        # another log with the same job number. Never click twice for either.
+        for key, state in self.active.items():
+            if state.get("continuing"):
+                old = by_attempt.get((key, state["attempt"]))
+                newer = by_attempt.get((key, state["attempt"] + 1))
+                if newer:
+                    if (not old or old.get("quotaToken") != state["continuing"]
+                            or newer.get("input") != old.get("input")):
+                        raise RuntimeError("积分续用时出现冲突的任务记录 " + key)
+                    state["attempt"] += 1
+                    del state["continuing"]
+                    changed = True
         for row in rows:
             if row["done"]:
                 continue
@@ -112,6 +135,11 @@ class Scheduler:
                     raise RuntimeError("missing log " + key + "，未重新发送。请运行 check-progress.bat，核对当前 Windows 用户的 WorkBuddy 日志及迁移批次。")
                 awaiting = True
                 continue
+            if state.get("continuing") and state["continuing"] == row.get("quotaToken"):
+                if elapsed >= ACK_TIMEOUT:
+                    raise RuntimeError("已点击积分续用但未看到新回执，为防止重复扣费已暂停 " + key)
+                awaiting = True
+                continue
             if not state["paid"] and row["credits"] is not None and Decimal(str(row["credits"])) > 0:
                 raise RuntimeError("免费模型出现积分扣费，已停止新任务，请检查 WorkBuddy 账单 " + key)
             if not state.get("ack"):
@@ -119,11 +147,24 @@ class Scheduler:
                 changed = True
                 info("confirmed", key, "attempt", attempt, f"等待日志 {elapsed:.2f}s")
             if not row["done"]:
+                # Keep the current conversation visible until the model accepts
+                # this request. A user-message log alone precedes the 429.
+                if state.get("hy") and not row.get("startedWork"):
+                    awaiting = True
                 if elapsed >= TASK_TIMEOUT:
                     raise RuntimeError("pending " + key)
                 continue
             info(key, row["error"] or "completed", row["count"], row["credits"])
-            if row["error"] == NETWORK_ERROR:
+            if (quota_refusal(row) and self.hy_credits and
+                    (not state["paid"] or (state.get("hy") and not state.get("continuing")))):
+                info(key, "免费限额中断，等待核对 Hy4.1 flash 续用按钮")
+                self.drain = True
+            elif row.get("retryIncomplete"):
+                # Only the log parser can distinguish an incomplete but fully
+                # settled attempt from a missing acknowledgement or bill.
+                info(key, "已结算但缺少有效技能回执或回复，保留原编号补测", attempt)
+                self.retry_at[key] = time.time() + 2
+            elif row["error"] == NETWORK_ERROR:
                 if state["paid"] and row["credits"] is None:
                     raise RuntimeError("unsettled paid attempt " + key)
                 if attempt >= MAX_ATTEMPTS:
@@ -134,7 +175,9 @@ class Scheduler:
                 # Stop for inspection once and resume the other IDs on restart.
                 del self.active[key]
                 self.save()
-                raise RuntimeError("inspect " + key)
+                reason = (row["error"] or ("缺少目标技能调用回执" if not row["count"] else
+                          "缺少有效回复" if not row["answer"] else "缺少计费回执"))
+                raise RuntimeError(f"{key} {reason}，本次积分 {row['credits']}。请核对 WB700-live.csv，未自动重发。")
             del self.active[key], self.started[key]
             changed = True
         if changed:
@@ -148,6 +191,9 @@ class Scheduler:
         awaiting = self.observe(snapshot)
         queue = snapshot["remaining"]
         if not queue or submissions_left <= 0:
+            if not self.active and not queue and snapshot.get("incomplete"):
+                raise RuntimeError("批次尚未完成，以下编号缺少有效结果，请核对日志：" +
+                                   "、".join(snapshot["incomplete"][:10]))
             return ("wait" if self.active else "done"), None
         if (awaiting or len(self.active) >= self.limit or self.drain
                 or any(entry["paid"] for entry in self.active.values())):
@@ -155,13 +201,20 @@ class Scheduler:
         if spending(snapshot["records"]) >= self.budget:
             raise RuntimeError("budget reached")
         now = time.time()
+        exhausted = []
         for job in queue:
             key = job["id"]
             if key in self.active or self.retry_at.get(key, 0) > now:
                 continue
             if job["attempt"] > MAX_ATTEMPTS:
-                raise RuntimeError("repeated failure " + key)
+                exhausted.append(key)
+                continue
+            if job["attempt"] > 1 and self.active and self.hy_credits and any(
+                    r["id"] == key and quota_refusal(r) for r in snapshot["records"]):
+                return "wait", None
             return "send", job
+        if exhausted and not self.active and len(exhausted) == len(queue):
+            raise RuntimeError("repeated failure 反复失败，批次暂停，未计为完成：" + "、".join(exhausted[:10]))
         return "wait", None
 
     def settle(self, refresh, check_stop, timeout=60):
@@ -190,19 +243,19 @@ class Scheduler:
         check_stop()
 
 
-def run(config, limit, refresh, guard, online, prepare, send, check_stop=lambda: None):
+def run(config, limit, refresh, guard, online, prepare, send, check_stop=lambda: None, *, credit_ui=None):
     check_stop()
     snapshot = refresh()
     scheduler = Scheduler(config, snapshot["tag"])
     try:
-        return dispatch(scheduler, limit, refresh, guard, online, prepare, send, snapshot)
+        return dispatch(scheduler, limit, refresh, guard, online, prepare, send, snapshot, credit_ui)
     except CreditsExhausted as exc:
         info("WorkBuddy 积分不足，停止创建任务，等待在途任务结束，最多 60 秒。", str(exc))
         scheduler.settle(refresh, check_stop)
         return "credits"
 
 
-def dispatch(scheduler, limit, refresh, guard, online, prepare, send, snapshot):
+def dispatch(scheduler, limit, refresh, guard, online, prepare, send, snapshot, credit_ui=None):
     offline_until = 0
     online_until = 0
     while True:
@@ -218,6 +271,18 @@ def dispatch(scheduler, limit, refresh, guard, online, prepare, send, snapshot):
                 else:
                     offline_until = time.monotonic() + 30
             if time.monotonic() < online_until:
+                previous = None
+                if scheduler.hy_credits and credit_ui is not None and job["attempt"] > 1:
+                    previous = next((r for r in snapshot["records"] if r["id"] == job["id"]
+                                     and r["attempt"] == job["attempt"] - 1 and quota_refusal(r)), None)
+                if previous:
+                    def reserve_credit():
+                        scheduler.reserve(previous, True, hy=True, quota_token=previous["quotaToken"])
+                    if credit_ui.continue_quota(job, previous, snapshot["records"], reserve_credit):
+                        # The button itself can restart the request. Do not send
+                        # a second question while waiting for the new terminal.
+                        snapshot = refresh()
+                        continue
                 rate = prepare(job, snapshot["records"])
                 if rate is None:
                     # The selector now offers paid models only. Wait for bills.
@@ -229,7 +294,8 @@ def dispatch(scheduler, limit, refresh, guard, online, prepare, send, snapshot):
                         next_action, _ = scheduler.plan(latest, limit)
                         if next_action != "send" or job not in latest["remaining"]:
                             raise RuntimeError("Queue changed, inspect draft " + job["id"])
-                    send(job, lambda: scheduler.reserve(job, bool(rate)))
+                    hy = scheduler.hy_credits and credit_ui is not None and credit_ui.using_hy()
+                    send(job, lambda: scheduler.reserve(job, bool(rate), hy=hy))
                     limit -= 1
         guard()
         # Wait only for the initial log before filling the next slot. When

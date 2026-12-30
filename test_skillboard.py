@@ -215,6 +215,105 @@ class BoardTests(unittest.TestCase):
         (self.logs/f'{seq}.jsonl').write_text(
             '\n'.join(json.dumps(e,ensure_ascii=False) for e in (events[0],events[-1])),encoding='utf8')
 
+    def test_quota_same_session_continuation_and_real_bill(self):
+        job=self.snapshot()['remaining'][0]
+        events=self.generate(job)
+        refused=dict(events[-1],stopReason='error',timestamp=events[0]['timestamp']+1,
+                     id='terminal-1',error=dict(code='usage_limit_exceeded',
+                     additionalDetails='429 您的使用量已超出频率限制，将在 2026-12-30 21:31:21 UTC+8 重置'))
+        log=self.logs/'1.jsonl'
+        def save(seq):
+            log.write_text('\n'.join(json.dumps(e,ensure_ascii=False) for e in seq)+'\n',encoding='utf8')
+        save([events[0],refused])
+        snap=self.snapshot()
+        failed=snap['records'][0]
+        self.assertEqual((failed['quotaToken'],failed['quotaResetAt']),('terminal-1',1798637481000))
+        self.assertFalse(failed['creditsExhausted'])
+        self.assertEqual((snap['remaining'][0]['id'],snap['remaining'][0]['attempt']),(job['id'],2))
+        watch=Monitor(self.root,self.cfg,self.home)
+        self.addCleanup(watch.close)
+        self.assertEqual(watch.collect(snap)[0]['status'],'免费限额中断')
+        retry=dict(events[0],content=[dict(text='请继续执行任务')])
+        events[-2]['providerData']=dict(model="hy4.1-flash",rawUsage=dict(credit=1.5))
+        # Some clients append a tool call before producing a new terminal.
+        save([events[0],refused,events[1]])
+        pending=self.snapshot()['records'][0]
+        self.assertFalse(pending['done'])
+        self.assertTrue(pending['startedWork'])
+        self.assertFalse(pending['error'])
+        save([events[0],refused]+events[1:])
+        self.assertEqual(self.snapshot()['records'][0]['count'],1)
+        save([events[0],refused,retry]+events[1:])
+        updated=self.snapshot()
+        done=updated['records'][0]
+        self.assertEqual((done['done'],done['credits'],done['count'],done['answer']),(True,1.5,1,'本机测试答案'))
+        self.assertNotIn('quotaToken',done)
+        self.assertEqual(watch.collect(updated)[0]['status'],'仅本地')
+        self.assertNotIn(job['id'],[j['id'] for j in updated['remaining']])
+        # Never retry a refusal after a tool call or a recorded charge.
+        save(events[:-1]+[refused])
+        self.assertNotIn('quotaToken',self.snapshot()['records'][0])
+        other=dict(refused,error=dict(code='other_error',message='429'))
+        save([events[0],other])
+        self.assertNotIn('quotaToken',self.snapshot()['records'][0])
+
+    def test_credit_button_appends_workbuddy_5132_query_after_refusal(self):
+        job=self.snapshot()['remaining'][0]
+        events=self.generate(job)
+        refused=dict(type='acp-terminal-state',stopReason='error',id='limit',
+                     error=dict(code='usage_limit_exceeded'),timestamp=events[0]['timestamp']+1)
+        msg='<user_query>请继续完成未完成的任务。</user_query>'
+        extra=dict(type='input_text',text='<system-reminder data-role="additional-data">\n<current_time>10:18</current_time>\n</system-reminder>')
+        retry=dict(events[0],content=[extra,dict(type='input_text',text=msg)])
+        events[1]['providerData']=dict(model='hy4.1-flash',rawUsage=dict(credit=0.64))
+        events[-2]['providerData']=dict(model='hy4.1-flash',rawUsage=dict(credit=0.07))
+        def replay(user,terminal):
+            log=self.logs/'1.jsonl'
+            seq=[events[0],terminal,user]+events[1:]
+            log.write_text('\n'.join(json.dumps(e,ensure_ascii=False) for e in seq)+'\n',encoding='utf8')
+            return self.snapshot()
+        for other in (dict(retry,sessionId='unrelated'),
+                      dict(retry,content=[dict(text=msg+'另一个问题')]),
+                      dict(retry,content=[dict(text=msg),dict(text='另一个问题')])):
+            self.assertEqual(replay(other,refused)['records'][0]['count'],0)
+        self.assertEqual(replay(retry,events[-1])['records'][0]['count'],0)
+        snap=replay(retry,refused)
+        # Force the previously cached bad row to be reparsed on upgrade.
+        cache=read(self.root/'WB700-cache.json')
+        for entry in cache.values():
+            entry['stamp']=entry['stamp'].replace('skills-v6-','skills-v4-')
+            entry['row'].update(count=0,answer='',receipt='')
+        write(self.root/'WB700-cache.json',cache)
+        snap=self.snapshot()
+        row=snap['records'][0]
+        self.assertEqual((row['count'],row['receipt'],row['answer'],row['credits']),(1,'receipt1','本机测试答案',0.71))
+        self.assertNotIn(row['id'],[x['id'] for x in snap['remaining']])
+        watch=Monitor(self.root,self.cfg,self.home)
+        self.addCleanup(watch.close)
+        self.assertEqual(watch.collect(snap)[0]['status'],'仅本地')
+        from skillboard.auto import completion
+        self.assertEqual(completion(watch,snap)[0],1)
+
+    def test_billed_turn_with_no_skill_does_not_use_a_planned_slot(self):
+        jobs=self.snapshot()['remaining']
+        events=self.generate(jobs[0])
+        events[-2]['providerData']=dict(model='hy4.1-flash',rawUsage=dict(credit=0.5))
+        log=self.logs/'1.jsonl'
+        missed=[events[0],events[-2],events[-1]]
+        log.write_text('\n'.join(json.dumps(e,ensure_ascii=False) for e in missed)+'\n',encoding='utf8')
+        self.generate(jobs[1],2)
+        snap=self.snapshot()
+        self.assertTrue(snap['records'][0].get('retryIncomplete'))
+        self.assertEqual([(j['id'],j['attempt']) for j in snap['remaining']],[(jobs[0]['id'],2)])
+        with patch.object(Client,'call',side_effect=self.fake_api) as api:
+            self.assertIn('1/2',self.finish('finished')[0])
+            api.assert_not_called()
+            self.generate(jobs[0],3)
+            self.assertIn('2/2',self.finish('finished')[0])
+            self.assertEqual(self.snapshot()['remaining'],[])
+            self.assertEqual(self.snapshot()['incomplete'],[])
+        self.assertEqual(read(self.root/'SB-auto.json')['completed'],2)
+
     def test_automatic_completion_exactly_once_no_plaintext(self):
         jobs=self.snapshot()['remaining']
         self.make_turns(jobs[:1])

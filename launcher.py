@@ -88,6 +88,20 @@ def main():
     resume='--resume' in sys.argv or finish_only
     try:
         config=read(ROOT/'config.json')
+        if '--enable-hy41' in sys.argv:
+            path=ROOT/'config.json'
+            if path.is_symlink() or path.stat().st_nlink!=1:
+                raise ValueError('配置文件不是独立的本机文件。')
+            config['hy41UseCreditsOnLimit']=True
+            write(path,config)
+            print('已启用 Hy4.1 flash 限额后逐条消耗积分。未启动任务。关闭时将 hy41UseCreditsOnLimit 改为 false。')
+            return 0
+        if type(config.get('times')) is not int or not 1 <= config['times'] <= 1000:
+            raise ValueError('config.json 中的 times 必须是 1 到 1000 之间的整数')
+        if type(config.get('hy41UseCreditsOnLimit', False)) is not bool:
+            raise ValueError('hy41UseCreditsOnLimit 只能是 true 或 false')
+        if config.get('hy41UseCreditsOnLimit') and not finish_only:
+            print('已启用 Hy4.1 flash 限额后逐条消耗积分，批次预算',config['budget'],'，预留 100 积分。')
         auth=identity(config,optional=True)
         if resume:
             if not (ROOT/'batch.json').is_file():
@@ -156,7 +170,13 @@ def main():
         print('\n'.join((ROOT/'run.log').read_text(encoding='utf8').splitlines()[-5:]))
     elif summary:
         print(summary)
-    print('本轮已结束。查看 WB700-live.csv、进度.md 和 SB-evidence.json。')
+    if reason=='credits':
+        print('WorkBuddy 账户积分耗尽，停止本批测试。')
+    elif reason=='finished':
+        print('已完成本批指定测试次数。')
+    elif not finish_only:
+        print('本批测试已暂停，保留进度，可使用 resume.bat 继续。')
+    print('查看 WB700-live.csv、进度.md 和 SB-evidence.json。')
     return result
 
 

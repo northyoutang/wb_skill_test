@@ -23,7 +23,7 @@ class SkillsTest(unittest.TestCase):
         self.env = dict(os.environ, HOME=temp.name, USERPROFILE=temp.name)
         home = subprocess.check_output(["node","-p","require('os').homedir()"], env=self.env)
         self.assertEqual(Path(home.decode().strip()), self.root)
-        self.logs = self.root / ".workbuddy/projects/demo-WorkBuddy-2026-12-28-test"
+        self.logs = self.root / time.strftime(".workbuddy/projects/demo-WorkBuddy-%Y-%m-%d-test")
         self.logs.mkdir(parents=True)
         for name in ("WB700.cjs","WB-report.cjs","WB700-check.cjs","skill-config.cjs"):
             shutil.copy(SOURCE/name, self.root/name)
@@ -69,6 +69,39 @@ class SkillsTest(unittest.TestCase):
         self.invoke()
         self.assertEqual(self.read("records.json")[0]["id"],"CXE-500")
         self.assertEqual(len(self.read("remaining.json")),2499)
+
+    def test_times_upper_bound_and_transfer(self):
+        self.write("skills.json", [skill(i) for i in range(5)])
+        for invalid in [0, 1001, -1, 1.5, True, "1000"]:
+            self.write("config.json", dict(times=invalid))
+            cmd = subprocess.run(["node","WB700.cjs","--check-skills"],cwd=self.root,
+                                 env=self.env, capture_output=True,encoding="utf8")
+            self.assertNotEqual(cmd.returncode,0)
+            self.assertIn("1000",cmd.stderr)
+        self.write("config.json",dict(times=1))
+        self.assertEqual(len(json.loads(self.invoke("--snapshot"))["remaining"]),5)
+        self.write("config.json",dict(times=1000,concurrency=10))
+        jobs=json.loads(self.invoke("--snapshot"))["remaining"]
+        self.assertEqual(len({j["id"] for j in jobs}),5000)
+        self.assertEqual([jobs[i]["id"] for i in [0,-6,-1]],["CXA-001","CXE-999","CXE-1000"])
+        job=jobs[-1]
+        ev=[dict(type="message",role="user",timestamp=int(time.time()*1000),content=[dict(text=job["prompt"])]),
+            dict(type="function_call",name="Skill",callId="a",arguments=dict(skill=job["skill"])),
+            dict(type="function_call_result",name="Skill",callId="a",id="b",status="completed",
+                 output=dict(text="Base directory for this skill: C:/skills/"+job["skill"])),
+            dict(type="message",role="assistant",content=[dict(text="ok")],providerData=dict(rawUsage=dict(credit=0))),
+            dict(type="acp-terminal-state",stopReason="end_turn")]
+        path=self.logs/"last.jsonl"
+        path.write_text("\n".join(json.dumps(e,ensure_ascii=False) for e in ev),encoding="utf8")
+        snap=json.loads(self.invoke("--snapshot"))
+        self.assertEqual(snap["records"][0]["id"],"CXE-1000")
+        self.assertEqual(len(snap["remaining"]),4999)
+        self.invoke("--handoff")
+        path.rename(self.root/"moved.jsonl")
+        self.write("batch.json",self.read("batch-transfer.json"))
+        moved=json.loads(self.invoke("--snapshot"))
+        self.assertEqual(moved["records"][0]["id"],"CXE-1000")
+        self.assertEqual(len(moved["remaining"]),4999)
 
     def test_poll_matches_snapshot_without_regenerating_reports(self):
         self.write("skills.json",[skill(1),skill(2)])

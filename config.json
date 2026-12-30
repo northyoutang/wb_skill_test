@@ -1,9 +1,10 @@
 {
-  "times": 5,
+  "times": 2,
   "concurrency": 10,
   "allowPaid": false,
   "budget": 2000,
   "SB_URL": "https://mingchuanboshi.xin/skillboard",
   "SB_AGENT": "唐1",
-  "SB_KEY": "sb_E79mp2ht2p4D7BqKXqqAOyqjVxh8KLM27l8Lo0u-7bg"
+  "SB_KEY": "sb_E79mp2ht2p4D7BqKXqqAOyqjVxh8KLM27l8Lo0u-7bg",
+  "hy41UseCreditsOnLimit": true
 }

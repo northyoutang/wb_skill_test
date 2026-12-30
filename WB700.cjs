@@ -7,7 +7,7 @@ let settings
 try{settings=JSON.parse(fs.readFileSync(path.join(__dirname,'config.json'),'utf8').replace(/^\uFEFF/,''))}
 catch{console.error('config.json 无法读取或格式有误，请检查 JSON。');process.exit(1)}
 const {times,concurrency=1}=settings
-const MAX_TIMES=500
+const MAX_TIMES=1000
 if(!Number.isInteger(times)||times<1||times>MAX_TIMES){
  console.error(`config.json 中的 times 必须是 1 到 ${MAX_TIMES} 之间的整数，当前值为 ${JSON.stringify(times)}。`)
  process.exit(1)
@@ -86,6 +86,24 @@ function creditFailure(terminal){
  const english=/(?:insufficient|not enough|no available) (?:account )?credits?\b|\bcredits? (?:balance )?(?:(?:has been|is|are|have been) )?(?:insufficient|exhausted|depleted|used up)\b|\bout of credits\b/i
  return exhausted.test(detail)||zero.test(detail)||english.test(detail)
 }
+function quotaResetAt(error){
+ // WorkBuddy logs the reset time in the error, e.g. "2026-12-30 21:31:21 UTC+8 重置".
+ const text=[error?.additionalDetails,error?.message].filter(t=>typeof t==='string').join(' ')
+ const match=/(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)\s*UTC\+0?8(?::00)?\s*重置/.exec(text)
+ return match ? Date.parse(match[1]+'T'+match[2]+'+08:00') || null : null
+}
+// WorkBuddy 5.13.2 appends a second user event on the credit button.
+// Only treat its fixed instruction as a continuation of this session's refusal.
+function creditContinuation(e,first,refusal){
+ if(!refusal || refusal.error?.code!=='usage_limit_exceeded' || creditFailure(refusal) ||
+    !first.sessionId || first.sessionId!==e.sessionId ||
+    (refusal.sessionId&&refusal.sessionId!==first.sessionId))return false
+ const parts=(e.content||[]).map(c=>(c.text||'').trim()).filter(t=>t &&
+   !/^<system-reminder data-role=["']additional-data["']>[\s\S]*<\/system-reminder>$/.test(t))
+ if(parts.length!==1)return false
+ const query=/^<user_query>([\s\S]*)<\/user_query>$/.exec(parts[0])?.[1]??parts[0]
+ return /^请继续完成未完成的任务[。.]?$/.test(query.trim())
+}
 function readLog(log){
  const raw=fs.readFileSync(log,'utf8')
  if(!raw.includes('【CX'))return null
@@ -100,14 +118,20 @@ function readLog(log){
   }
  }
  const user=events.find(e=>e.type==='message'&&e.role==='user')
- const input=user?.content.map(c=>c.text).join('\n').match(/(?:【QA-[0-9a-f]{32}】)?【(CX([A-Z]+)-\d{3})】[^\n]*/)
+ const input=user?.content.map(c=>c.text).join('\n').match(/(?:【QA-[0-9a-f]{32}】)?【(CX([A-Z]+)-(?:\d{3}|1000))】[^\n]*/)
  if(!input||(!test&&!input[0].includes('】'+batch.tag+' ')))return null
  const id=input[1],skill=skillByCode.get(input[2])
  if(!skill)return null
+ const job=byId.get(id)
  const reads=new Set(),calls=new Set(),ok=new Map()
- let answer=''
+ let answer='',lastTerminal,otherQuestion=false
  for(const e of events.slice(events.indexOf(user)+1)){
-  if(e.role==='user'&&!e.content?.some(c=>/请继续执行任务|data-role=.error-recovery/.test(c.text)))break
+  if(e.type==='acp-terminal-state')lastTerminal=e
+  if(e.role==='user'){
+   if(!creditContinuation(e,user,lastTerminal)&&!e.content?.some(c=>/请继续执行任务|data-role=.error-recovery/.test(c.text)||
+        (job && c.text?.includes(job.prompt)))){otherQuestion=true;break}
+   lastTerminal=undefined
+  }
   if(e.type==='function_call'&&e.name==='Skill'&&e.callId){
    const args=typeof e.arguments==='string'?JSON.parse(e.arguments):e.arguments
    if(args?.skill===skill)calls.add(e.callId)
@@ -127,12 +151,33 @@ function readLog(log){
  const credits=usage.length?usage.reduce((n,e)=>n+Number(e.providerData.rawUsage.credit),0):null
  const model=usage[0]?.providerData.model
  const terminal=events.findLast(e=>e.type==='acp-terminal-state')
- const done=!!terminal&&events.indexOf(terminal)>events.findLastIndex(e=>e.role==='user')
+ // Credit consent can resume the original turn without inserting a new
+ // user message. Ignore the stale refusal once work on that turn restarts.
+ const terminalIndex=events.lastIndexOf(terminal)
+ const resuming=terminal?.error?.code==='usage_limit_exceeded' && events.slice(terminalIndex+1).some(e=>
+   e.type==='function_call'||e.type==='function_call_result'||(e.type==='message'&&e.role==='assistant'))
+ const done=!!terminal&&!resuming&&terminalIndex>events.findLastIndex(e=>e.role==='user')
  const error=done&&terminal.stopReason!=='end_turn'?(terminal.error?.code||terminal.stopReason||'failed'):''
  const creditsExhausted=!!error && (!terminal.sessionId||terminal.sessionId===user.sessionId) &&
    creditFailure(terminal) && (!batch.board||input[0].startsWith(byId.get(id)?.prompt))
+ // Only retry unbilled refusals for the exact task. A plain 429 or an
+ // assistant message is never sufficient to authorize spending.
+ const startedWork=events.some(e=>e.type==='function_call'||e.type==='function_call_result')||usage.length>0
+ const quotaRefused=error==='usage_limit_exceeded' && !creditsExhausted &&
+   events.findLast(e=>e.type==='message'&&e.role==='user')===user &&
+   !events.some(e=>e.type==='function_call'||e.type==='function_call_result') &&
+   (credits===null||credits===0) && (!terminal.sessionId||terminal.sessionId===user.sessionId) &&
+   !!job && input[0].split('</user_query>')[0].trimEnd()===job.prompt
+ const quota=quotaRefused?{
+   quotaToken:terminal.id||String(terminal.timestamp||events.indexOf(terminal)),
+   quotaResetAt:quotaResetAt(terminal.error)
+ }:{}
  if(error||!done||/^Connection interrupted/i.test(answer))answer=''
- return {error,creditsExhausted,id,skill,model,credits,done,input:input[0].split('</user_query>')[0],time:new Date(user.timestamp).toISOString(),count:ok.size,receipt:[...ok.values()].join('|'),answer,log}
+ // Retry only a settled turn that did not deliver a verifiable result.
+ // Keep uncertain charges, unrelated questions and partial writes out of retries.
+ const missed=done && !error && !otherQuestion && (!ok.size||!answer.trim()) &&
+   Number.isFinite(credits) && credits>=0 && !!job && input[0].split('</user_query>')[0].trimEnd()===job.prompt
+ return {error,creditsExhausted,startedWork,...(missed?{retryIncomplete:true}:{}),...quota,id,skill,model,credits,done,input:input[0].split('</user_query>')[0],time:new Date(user.timestamp).toISOString(),count:ok.size,receipt:[...ok.values()].join('|'),answer,log}
 }
 if(process.argv.includes('--test')){require('./WB700-check.cjs')({fs,path,keys,readLog});process.exit(0)}
 const handoff=process.argv.includes('--handoff')
@@ -151,7 +196,7 @@ for(const dir of fs.existsSync(root)?fs.readdirSync(root):[]){
  if(!date && !fs.lstatSync(path.join(root,dir)).isDirectory())continue
  if(date && process.argv.includes('--snapshot') && date[1]<firstDay && !cachedDirs.has(dir))continue
  for(const file of fs.readdirSync(path.join(root,dir)).filter(f=>f.endsWith('.jsonl'))){
- const log=path.join(root,dir,file),stat=fs.statSync(log),stamp='skills-v3-'+batch.tag+'-'+stat.size+'-'+stat.mtimeMs
+ const log=path.join(root,dir,file),stat=fs.statSync(log),stamp='skills-v6-'+batch.tag+'-'+stat.size+'-'+stat.mtimeMs
  if(stat.mtimeMs<batch.start)continue
  if(cache[log]?.stamp!==stamp){reads++;cache[log]={stamp,row:readLog(log)}}
  const row=cache[log].row
@@ -170,7 +215,7 @@ const local=new Map(records.map(r=>[r.id+'|'+r.time,r]))
 const imported=new Set()
 for(const saved of batch.completed??[]){
  const {id,skill,time,credits,count,model}=saved
- const code=/^CX([A-Z]+)-\d{3}$/.exec(id)?.[1]
+ const code=/^CX([A-Z]+)-(?:\d{3}|1000)$/.exec(id)?.[1]
  if(imported.has(id)||!code||skillByCode.get(code)!==skill||
     !Number.isFinite(Date.parse(time))||!Number.isFinite(credits)||credits<0||
     !Number.isSafeInteger(count)||count<1)stop('批次迁移记录无效，请恢复原始 batch.json。')
@@ -182,14 +227,18 @@ for(const saved of batch.completed??[]){
 }
 if(reviewed.some(x=>!records.some(r=>r.id===x.id)))throw Error('历史记录不完整，保留上次队列')
 records.sort((a,b)=>a.time.localeCompare(b.time))
-const tries=new Map(),seen=new Set()
+const tries=new Map(),seen=new Set(),completed=new Set()
 for(const r of records){
  r.attempt=(tries.get(r.id)||0)+1;tries.set(r.id,r.attempt)
  // A rejected request with no invocation or charge can be retried after a top-up.
- if(r.error!=='http_connection_failed'&&!(r.creditsExhausted&&!r.count&&!r.credits))seen.add(r.id)
+ const j=byId.get(r.id)
+ if(j && r.done && !r.error && r.count && r.skill===j.skill &&
+    (r.imported || (r.answer.trim() && r.input.includes(j.prompt))))completed.add(r.id)
+ if(!r.retryIncomplete&&!r.quotaToken&&r.error!=='http_connection_failed'&&!(r.creditsExhausted&&!r.count&&!r.credits))seen.add(r.id)
 }
 
 const remaining=jobs.filter(j=>!seen.has(j.id)).map(j=>({...j,attempt:(tries.get(j.id)||0)+1})).sort((a,b)=>b.attempt-a.attempt)
+const incomplete=jobs.filter(j=>seen.has(j.id)&&!completed.has(j.id)).map(j=>j.id)
 const activeFile=path.join(__dirname,'WB-active.json')
 const state=fs.existsSync(activeFile)?JSON.parse(fs.readFileSync(activeFile)):null
 if(state&&state.tag!==batch.tag)stop('待确认任务与批次不一致，请解压到新目录，勿混用不同批次的文件。')
@@ -208,7 +257,7 @@ for(const {row} of Object.values(cache)){
  }
 }
 if(check||handoff){
- console.log('批次 '+batch.tag+'，计划 '+jobs.length+' 条，已完成 '+records.filter(r=>r.done&&!r.error).length+
+ console.log('批次 '+batch.tag+'，计划 '+jobs.length+' 条，已完成 '+completed.size+
    ' 条，迁移记录 '+records.filter(r=>r.imported).length+' 条，执行中 '+records.filter(r=>!r.done).length+
    ' 条，剩余 '+remaining.length+' 条。下一条 '+(remaining[0]?.id||'无')+'。')
  if(!fs.existsSync(root))console.log('尚未找到 '+root+'，启动前请确认 WorkBuddy 已登录并能生成本地日志。')
@@ -246,7 +295,7 @@ if(!polling){
 }
 // Use a single snapshot so a manual report refresh can't mix two generations.
 if(process.argv.includes('--snapshot')){
- process.stdout.write(JSON.stringify({tag:batch.tag,records,remaining}))
+ process.stdout.write(JSON.stringify({tag:batch.tag,records,remaining,incomplete}))
 }else{
  console.log({reads,submitted:records.length,running:records.filter(r=>!r.done).length,
   remaining:remaining.length,passed:summary.reduce((s,r)=>s+r.passed,0)})

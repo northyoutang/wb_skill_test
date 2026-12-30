@@ -89,7 +89,7 @@ if __name__ == "__main__":
     ui = TaskUI(w, config, guard)
     try:
         finish_reason = run(config, sys.maxsize, refresh, ui.poll_guard, online,
-                            ui.prepare, ui.send, check_stop)
+                            ui.prepare, ui.send, check_stop, credit_ui=ui)
     finally:
         if monitor:
             monitor.close()

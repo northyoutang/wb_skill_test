@@ -92,10 +92,29 @@ class OfflineTests(unittest.TestCase):
             s.plan(snapshot([row("A")], [job("B")]), 3)
         with self.assertRaisesRegex(RuntimeError, "Batch changed"):
             Scheduler(CONFIG, "other", self.state)
-        with self.assertRaisesRegex(RuntimeError, "inspect"):
+        with self.assertRaisesRegex(RuntimeError, "A failed.*未自动重发"):
             s.plan(snapshot([row("A", True, "failed")], [job("B")]), 3)
         with self.assertRaisesRegex(RuntimeError, "repeated failure"):
             self.scheduler().plan(snapshot([], [job("B",5)]), 2)
+
+    def test_settled_missing_call_is_retried_without_false_completion(self):
+        s = self.scheduler()
+        s.reserve(job("A"), True)
+        missed = dict(row("A", True, credits=0.7), count=0, answer="", retryIncomplete=True)
+        retry, other = job("A", 2), job("B")
+        self.assertEqual(s.plan(snapshot([missed], [retry, other]), 3), ("send", other))
+        s.retry_at["A"] -= 3
+        self.assertEqual(s.plan(snapshot([missed], [retry]), 3), ("send", retry))
+        unresolved = dict(snapshot([missed], []), incomplete=["A"])
+        with self.assertRaisesRegex(RuntimeError, "尚未完成"):
+            s.plan(unresolved, 3)
+        self.assertEqual(s.plan(snapshot([missed], [job("A", 5), other]), 2), ("send", other))
+
+    def test_paid_menu_can_still_require_a_credit_button(self):
+        s = Scheduler(dict(CONFIG, hy41UseCreditsOnLimit=True),"test",self.state)
+        s.reserve(job("A"), True, hy=True)
+        refused = dict(row("A", True, "usage_limit_exceeded", None), quotaToken="cap")
+        self.assertEqual(s.plan(snapshot([refused], [job("A", 2)]), 3), ("send", job("A", 2)))
 
     def test_budget_and_paid_settlement(self):
         check_paid([row("A", True, NETWORK_ERROR, None)], 2000)
@@ -158,7 +177,7 @@ class OfflineTests(unittest.TestCase):
         config = dict(CONFIG, concurrency=slots)
         (self.root / "config.json").write_text(json.dumps(config), encoding="utf-8")
         (self.root / "WB700-reviewed.json").write_text("[]", encoding="utf-8")
-        logs = self.root / ".workbuddy/projects/demo-WorkBuddy-2026-12-28-test"
+        logs = self.root / time.strftime(".workbuddy/projects/demo-WorkBuddy-%Y-%m-%d-test")
         logs.mkdir(parents=True)
         env = dict(os.environ, USERPROFILE=str(self.root), HOME=str(self.root))
         home = subprocess.check_output(["node", "-p", "require('os').homedir()"], env=env)

@@ -17,7 +17,7 @@ def completion(monitor, snapshot):
     completed = set()
     for row in snapshot["records"]:
         job = jobs.get(row["id"])
-        if (job and row["done"] and not row["error"] and row["count"] and row["answer"]
+        if (job and row["done"] and not row["error"] and row["count"] and row["answer"].strip()
                 and not row.get("imported") and row["skill"] == job["skill"]
                 and job["prompt"] in row["input"]):
             completed.add(row["id"])
@@ -108,7 +108,7 @@ def finalize(monitor, snapshot, reason):
     write(root/"SB-auto.json", status)
     message = (f"{cause}，已触发 SkillBoard 自动提交。有效完成 {count}/{target}，"
                f"此次新建报告 {len(items)} 条，本批已确认 {stats['已提交']} 条，待补报 {pending} 条，"
-               f"重复测试 {stats['重复测试']} 条，调用失败 {stats['调用失败']} 条，需人工处理 {manual} 条。")
+               f"消耗积分仅本地 {stats['仅本地']} 条，重复测试 {stats['重复测试']} 条，调用失败 {stats['调用失败']} 条，需人工处理 {manual} 条。")
     if pending:
         message += " 请检查网络和身份后运行 flush.bat，拒收项用 skillboard.bat 查询。"
     with (root/"SB.log").open("a", encoding="utf8") as log:

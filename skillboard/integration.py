@@ -98,10 +98,18 @@ class Monitor:
             rid=row['id']
             ref=rid+'-'+str(row['attempt'])
             if ref in self.entries:
-                continue
+                # WorkBuddy may finish the very same turn after credit consent.
+                if self.entries[ref]['status']!='免费限额中断' or row.get('quotaToken'):
+                    continue
             item=dict(id=rid,n=row['attempt'],skill=row['skill'],qaId=row.get('qaId'))
-            if row.get('error'):
+            if row.get('quotaToken'):
+                item.update(status='免费限额中断',reason='未产生有效调用，等待续用或重试')
+            elif row.get('error'):
                 item.update(status='调用失败',reason=str(row['error'])[:60])
+            elif (not row.get('imported') and (row.get('credits') or 0)>0 and row.get('count')
+                  and row.get('answer') and row.get('input')==self.jobs.get(rid,{}).get('prompt')):
+                item.update(status='仅本地',reason='已取得技能回执与回复，消耗积分，不作为免费证据提交',
+                            credits=row['credits'],model=row.get('model'),hint=row.get('result',''))
             else:
                 try:
                     data,ev,case=review_data(self.root,self.config,self.home,row,self.jobs.get(rid),self.book)
