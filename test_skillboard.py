@@ -341,6 +341,50 @@ class BoardTests(unittest.TestCase):
         save([events[0],other])
         self.assertNotIn('quotaToken',self.snapshot()['records'][0])
 
+    def test_pending_marker_split_across_blocks_and_nested_log(self):
+        job=self.snapshot()['remaining'][0]
+        write(self.root/'WB-active.json',dict(tag=self.batch['tag'],active={
+            job['id']:dict(attempt=1,paid=True,hy=True)},retry_at={}))
+        events=self.generate(job)
+        (self.logs/'1.jsonl').unlink()
+        folder=self.logs/'sessions'
+        folder.mkdir()
+        path=folder/'turn.jsonl'
+        # An unrelated marker in the context must never identify the user turn.
+        body=events[0]['content'][0]['text']
+        cut=body.index('【CX')+4
+        events[0]['content']=[dict(text='【CXB-001】'+self.batch['tag']+' unrelated'),
+                              dict(text=body[:cut]),dict(text=body[cut:])]
+        def save(seq):
+            path.write_text('\n\n'.join(json.dumps(e,ensure_ascii=True) for e in seq)+'\n',
+                            encoding='utf-8-sig')
+        save(events[:1])
+        partial=self.snapshot()
+        self.assertEqual(partial['pendingJob'],job)
+        self.assertEqual(partial['records'][0]['input'],job['prompt'])
+        self.assertFalse(partial['records'][0]['startedWork'])
+        save(events)
+        finished=self.snapshot()
+        self.assertNotIn('pendingJob',finished)
+        self.assertEqual(len(finished['records']),1)
+        data,ev,case=review_data(self.root,self.cfg,self.home,finished['records'][0],job,catalog())
+        self.assertEqual(data['id'],job['qaId'])
+        self.assertEqual(ev['receiptId'],'receipt1')
+
+    def test_missing_progress_explains_credit_state_and_preserves_reservation(self):
+        job=self.snapshot()['remaining'][0]
+        for clicked in (False,True):
+            state=dict(tag=self.batch['tag'],active={job['id']:dict(
+                attempt=1,paid=True,hy=True,uiCredit=clicked)},retry_at={})
+            write(self.root/'WB-active.json',state)
+            result=subprocess.run(['node','WB700.cjs','--check-progress'],cwd=self.root,
+                                  env=self.env,capture_output=True,encoding='utf8')
+            self.assertEqual(result.returncode,1)
+            self.assertIn('JSONL 文件 0 个',result.stderr)
+            self.assertIn('勿重复点击' if clicked else '打开原会话',result.stderr)
+            self.assertNotIn(job['prompt'],result.stderr)
+            self.assertEqual(read(self.root/'WB-active.json'),state)
+
     def test_credit_button_appends_workbuddy_5132_query_after_refusal(self):
         job=self.snapshot()['remaining'][0]
         events=self.generate(job)
@@ -365,7 +409,7 @@ class BoardTests(unittest.TestCase):
         # Force the previously cached bad row to be reparsed on upgrade.
         cache=read(self.root/'WB700-cache.json')
         for entry in cache.values():
-            entry['stamp']=entry['stamp'].replace('skills-v6-','skills-v4-')
+            entry['stamp']='skills-v4-'+entry['stamp'].split('-',2)[2]
             entry['row'].update(count=0,answer='',receipt='')
         write(self.root/'WB700-cache.json',cache)
         snap=self.snapshot()

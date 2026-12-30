@@ -87,6 +87,45 @@ class Scheduler:
         info("submitting", key, "attempt", job["attempt"], "active",
              f"{len(self.active)}/{self.limit}")
 
+    def pending_credit(self, snapshot):
+        """Only the single reserved Hy turn can be waiting for the UI
+        confirmation before WorkBuddy has written its first terminal event."""
+        if not self.hy_credits or len(self.active) != 1 or snapshot["tag"] != self.tag:
+            return None
+        key, state = next(iter(self.active.items()))
+        if not state.get("hy") or state.get("continuing") or state.get("uiCredit"):
+            return None
+        attempt = state["attempt"]
+        row = next((r for r in snapshot["records"] if r["id"] == key and r["attempt"] == attempt), None)
+        if row is None:
+            if state.get("ack"):
+                return None
+            job = next((j for j in snapshot["remaining"] if j["id"] == key), None)
+        else:
+            if (row["done"] or row.get("startedWork") or row.get("count") or row.get("error")
+                    or row.get("credits") is not None):
+                return None
+            job = snapshot.get("pendingJob")
+            if not job or row.get("input") != job.get("prompt"):
+                return None
+        if not job or job["id"] != key or job["attempt"] != attempt:
+            return None
+        marker = ("【"+job["qaId"]+"】" if job.get("qaId") else "")+"【"+key+"】"+self.tag+" "
+        if not job.get("prompt", "").startswith(marker):
+            return None
+        if any(not r["done"] and r is not row for r in snapshot["records"]):
+            return None
+        return job
+
+    def reserve_pending_credit(self, job, snapshot):
+        if self.pending_credit(snapshot) != job:
+            raise RuntimeError("限额确认期间任务已改变，未点击。")
+        check_paid([r for r in snapshot["records"] if r["done"]], self.budget)
+        key = job["id"]
+        self.active[key].update(paid=True, uiCredit=True)
+        self.started[key] = time.monotonic()
+        self.save()  # The existing reservation owns this click, even after a crash.
+
     def observe(self, snapshot):
         if snapshot["tag"] != self.tag:
             raise RuntimeError("Batch changed while running")
@@ -98,6 +137,12 @@ class Scheduler:
         # A credit confirmation can append to the failed turn or create
         # another log with the same job number. Never click twice for either.
         for key, state in self.active.items():
+            if state.get("uiCredit") and not state.get("continuing"):
+                delayed = by_attempt.get((key, state["attempt"]))
+                if delayed and quota_refusal(delayed):
+                    # The original refusal can appear after the UI click.
+                    state["continuing"] = delayed["quotaToken"]
+                    changed = True
             if state.get("continuing"):
                 old = by_attempt.get((key, state["attempt"]))
                 newer = by_attempt.get((key, state["attempt"] + 1))
@@ -107,6 +152,7 @@ class Scheduler:
                         raise RuntimeError("积分续用时出现冲突的任务记录 " + key)
                     state["attempt"] += 1
                     del state["continuing"]
+                    state.pop("uiCredit", None)
                     changed = True
         for row in rows:
             if row["done"]:
@@ -132,7 +178,11 @@ class Scheduler:
             elapsed = now - self.started.setdefault(key, now)
             if row is None:
                 if elapsed >= ACK_TIMEOUT or state.get("ack"):
-                    raise RuntimeError("missing log " + key + "，未重新发送。请运行 check-progress.bat，核对当前 Windows 用户的 WorkBuddy 日志及迁移批次。")
+                    if state.get("uiCredit"):
+                        raise RuntimeError("积分续用已登记，尚无日志，为避免重复扣费已暂停 " + key +
+                                           "。请运行 check-progress.bat 核对，勿重复点击。")
+                    raise RuntimeError("missing log " + key + "，未重新发送。请运行 check-progress.bat。"
+                                       "如有积分续用提示，打开原会话并让任务编号可见，运行 resume.bat。")
                 awaiting = True
                 continue
             if state.get("continuing") and state["continuing"] == row.get("quotaToken"):
@@ -264,6 +314,19 @@ def dispatch(scheduler, limit, refresh, guard, online, prepare, send, snapshot, 
         if action == "done":
             info("runner finished", "remaining", len(snapshot["remaining"]))
             return "finished" if not snapshot["remaining"] else None
+        if action == "wait" and credit_ui is not None:
+            pending = scheduler.pending_credit(snapshot)
+            if pending and credit_ui.pending_offer(pending) is not None:
+                # A late log may already show a charge or a completed turn.
+                # Re-read both sources before reserving the original click.
+                latest = refresh()
+                if scheduler.pending_credit(latest) != pending:
+                    snapshot = latest
+                    continue
+                if credit_ui.continue_pending(pending, lambda:
+                        scheduler.reserve_pending_credit(pending, latest)):
+                    snapshot = refresh()
+                    continue
         if action == "send" and time.monotonic() >= offline_until:
             if time.monotonic() >= online_until:
                 if online():

@@ -67,6 +67,103 @@ class CreditTests(unittest.TestCase):
     def scheduler(self):
         return Scheduler(self.cfg, "batch", self.path)
 
+    def pending_conversation(self):
+        self.buddy.model = "Hy4.1 flash 消耗积分"
+        self.job["qaId"] = "QA-000"
+        def conversation():
+            page = self.buddy.read()
+            page["ButtonControl"] = [b for b in page["ButtonControl"] if b[0] != "创作文档"]
+            text, _ = page["TextControl"].pop()
+            page["TextControl"] += [(part,item(part)) for part in (text[:10],text[10:])]
+            return page
+        self.ui.reader = Mock(read=conversation)
+        return dict(tag="batch",records=[],remaining=[self.job])
+
+    def test_quota_before_first_log_recovers_original_reservation_on_resume(self):
+        snap = self.pending_conversation()
+        self.scheduler().reserve(self.job,True,hy=True)
+        success = dict(self.failed,done=True,error="",quotaToken=None,count=1,credits=0.9,answer="ok")
+        late = dict(snap,records=[self.failed],remaining=[self.retry])
+        done = dict(snap,records=[success],remaining=[])
+        refresh = Mock(side_effect=[snap,snap,late,done])
+        with patch("scheduler.time.sleep"):
+            reason = dispatch(self.scheduler(),1,refresh,lambda:None,self.fail,self.fail,self.fail,snap,self.ui)
+        self.assertEqual(reason,"finished")
+        self.assertEqual((self.buddy.credits,self.buddy.auto,self.buddy.sent),(1,0,0))
+        self.assertFalse(self.scheduler().active)
+
+    def test_pending_credit_rechecks_log_before_click(self):
+        snap = self.pending_conversation()
+        s = self.scheduler()
+        s.reserve(self.job,True,hy=True)
+        success = dict(self.failed,done=True,error="",quotaToken=None,count=1,credits=0.8,answer="ok")
+        done = dict(snap,records=[success],remaining=[])
+        reason = dispatch(s,1,lambda:done,lambda:None,self.fail,self.fail,self.fail,snap,self.ui)
+        self.assertEqual(reason,"finished")
+        self.assertEqual((self.buddy.credits,self.buddy.sent),(0,0))
+
+    def test_pending_credit_guards_and_restart_after_uncertain_click(self):
+        snap = self.pending_conversation()
+        s = self.scheduler()
+        s.reserve(self.job,False,hy=True)
+        over = dict(snap,records=[dict(id="B",attempt=1,done=True,credits=1900)])
+        with self.assertRaisesRegex(RuntimeError,"budget"):
+            s.reserve_pending_credit(self.job,over)
+        self.assertFalse(s.active[self.job["id"]]["paid"])
+        for wrong in ("【QA-111】【CXA-001】batch", "【QA-000】【CXA-001】other",
+                      "【QA-000】【CXB-001】batch"):
+            self.assertIsNone(self.ui.pending_offer(dict(self.job,prompt=wrong+" test")))
+        self.buddy.deadline = "2000-01-01 00:00:00"
+        self.assertIsNone(self.ui.pending_offer(self.job))
+        self.buddy.deadline = "2099-01-01 00:00:00"
+        self.buddy.model = "Hy4.1 flash Pro"
+        with self.assertRaisesRegex(RuntimeError,"模型"):
+            self.ui.pending_offer(self.job)
+        self.buddy.model = "Hy4.1 flash 消耗积分"
+        def interrupted():
+            self.assertTrue(self.scheduler().active[self.job["id"]]["uiCredit"])
+            raise OSError("click uncertain")
+        self.buddy.credit = interrupted
+        with self.assertRaisesRegex(OSError,"uncertain"):
+            self.ui.continue_pending(self.job,lambda:s.reserve_pending_credit(self.job,snap))
+        reboot = self.scheduler()
+        self.assertTrue(reboot.active[self.job["id"]]["paid"])
+        self.assertIsNone(reboot.pending_credit(snap))
+        self.assertEqual(reboot.plan(snap,1)[0],"wait")
+        reboot.started[self.job["id"]] -= 60
+        with self.assertRaisesRegex(RuntimeError,"重复扣费"):
+            reboot.plan(snap,1)
+        self.assertEqual((self.buddy.credits,self.buddy.sent),(0,0))
+
+    def test_user_only_log_can_continue_but_started_work_and_bad_inputs_cannot(self):
+        snap = self.pending_conversation()
+        s = self.scheduler()
+        s.reserve(self.job,True,hy=True)
+        row = dict(self.failed,done=False,error="",quotaToken=None,startedWork=False)
+        partial = dict(snap,records=[row],remaining=[],pendingJob=self.job)
+        self.assertEqual(s.plan(partial,1)[0],"wait")
+        self.assertEqual(s.pending_credit(partial),self.job)
+        for change in (dict(count=1),dict(startedWork=True),dict(credits=0.1),dict(input="different")):
+            self.assertIsNone(s.pending_credit(dict(partial,records=[dict(row,**change)])))
+        self.assertIsNone(s.pending_credit(snap))
+        s.reserve_pending_credit(self.job,partial)
+        new = dict(self.failed,attempt=2,error="",quotaToken=None,credits=2,count=1,answer="ok")
+        self.assertEqual(self.scheduler().plan(dict(snap,records=[self.failed,new],remaining=[]),1)[0],"done")
+
+    def test_credit_badge_is_not_a_credit_button(self):
+        self.buddy.interrupted = self.buddy.offer = False
+        for name in ("Hy4.1 flash 消耗积分","Hy4.1 flash（消耗积分）"):
+            self.buddy.model = name
+            self.assertTrue(self.ui.prepare(self.job,[]))
+            self.ui.send(self.job,lambda:None)
+        self.assertEqual((self.buddy.credits,self.buddy.auto,self.buddy.sent),(0,0,2))
+        self.assertFalse(is_hy("Hy4.1 flash 消耗积分使用该模型"))
+        self.buddy.model = "Hy4.1 flash"
+        page = self.buddy.read()
+        page["TextControl"].append(("消耗积分",item("消耗积分")))
+        self.assertTrue(self.ui.choose(page,[]))
+        self.assertIsNone(credit_button(page))
+
     def test_5142_badge_keeps_selected_model_without_menu_or_price(self):
         self.buddy.offer = self.buddy.interrupted = False
         for name in ("Hy4.1 flash 暂时用尽", "HY4.1-Flash暂时用尽",

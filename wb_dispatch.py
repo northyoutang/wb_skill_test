@@ -107,7 +107,7 @@ def model_rate(label, *, missing=True):
     # even when the menu already confirmed a free rate for this model.
     text = model_text(label)
     rates = RATE.findall(text)
-    if len(rates) > 1 or NO_FREE.search(text) or "已用尽" in text or "已用完" in text:
+    if len(rates) > 1 or NO_FREE.search(text) or any(t in text for t in ("已用尽", "已用完", "消耗积分")):
         return True
     return Decimal(rates[0]) if rates else missing
 
@@ -147,7 +147,7 @@ def panel_reset(page):
 
 
 def blocked(page):
-    return any(NO_FREE.search(model_text(label)) and not obj.IsOffscreen
+    return any((NO_FREE.search(model_text(label)) or model_text(label) == "消耗积分") and not obj.IsOffscreen
                for kind in ("TextControl", "ButtonControl")
                for label, obj in page[kind])
 
@@ -276,6 +276,36 @@ class TaskUI:
             return False
         return (self.last_sent == (job["id"], row["attempt"]) and
                 any("任务被中断" in label or "使用量已超出频率限制" in label for label in labels))
+
+    def pending_offer(self, job):
+        """Without a refusal log, require the original task marker in the open
+        conversation. Never infer identity from a title or a previous click."""
+        if not self.hy_credits or self.credit_confirmed:
+            return None
+        page = self.page()
+        if find(page, "ButtonControl", "创作文档") or credit_button(page) is None:
+            return None
+        # WorkBuddy may split the marker across several accessible text nodes.
+        prefix = job["prompt"].split(" ", 1)[0]
+        text = "".join(display_text(label) for label, obj in page["TextControl"]
+                       if not obj.IsOffscreen and obj.BoundingRectangle.width() > 0)
+        text = "".join(text.split())
+        if (text.count(prefix) != 1 or len(re.findall(r"【CX[A-Z]+-\d+】", text)) != 1
+                or text.count("【QA-") != prefix.count("【QA-")):
+            return None
+        if not any(s in text for s in ("免费额度", "频率限制", "usage_limit_exceeded", "任务被中断")):
+            return None
+        return self._offer(page)
+
+    def continue_pending(self, job, reserve):
+        button = self.pending_offer(job)
+        if button is None:
+            return False
+        self.free_button = None
+        self._click_credit(button, reserve)
+        self.credit_confirmed = True
+        info(job["id"], "原会话先出现限额提示，已点击积分续用，等待真实日志，不重发问题")
+        return True
 
     def continue_quota(self, job, row, rows, reserve):
         """Resume an interrupted turn once, using its own UI rather than sending twice."""

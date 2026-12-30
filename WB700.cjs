@@ -106,12 +106,15 @@ function creditContinuation(e,first,refusal){
  return /^请继续完成未完成的任务[。.]?$/.test(query.trim())
 }
 function readLog(log){
- const raw=fs.readFileSync(log,'utf8')
- if(!raw.includes('【CX'))return null
+ const raw=fs.readFileSync(log,'utf8').replace(/^\uFEFF/,'')
+ // The brackets can be JSON escapes and a marker may span content blocks.
+ if(!raw.includes('【CX')&&!raw.includes('\\u3010CX')&&!raw.includes('QA-')&&
+    !(batch.tag&&raw.includes(batch.tag)))return null
  // A running task can be appending its final line during this read.
  const lines=raw.trimEnd().split(/\r?\n/)
  const events=[]
  for(const [index,line] of lines.entries()){
+  if(!line.trim())continue
   try{events.push(JSON.parse(line))}
   catch(err){
    if(index===lines.length-1&&!raw.endsWith('\n'))break
@@ -119,9 +122,14 @@ function readLog(log){
   }
  }
  const user=events.find(e=>e.type==='message'&&e.role==='user')
- const input=user?.content.map(c=>c.text).join('\n').match(/(?:【QA-[0-9a-f]{32}】)?【(CX([A-Z]+)-(?:\d{3}|1000))】[^\n]*/)
- if(!input||(!test&&!input[0].includes('】'+batch.tag+' ')))return null
- const id=input[1],skill=skillByCode.get(input[2])
+ if(!Array.isArray(user?.content))return null
+ const message=user.content.map(c=>c?.text||'').join('')
+ const query=/<user_query>([\s\S]*?)<\/user_query>/.exec(message)?.[1]??message
+ const markers=query.matchAll(/(?:【QA-[0-9a-f]{32}】)?【(CX([A-Z]+)-(?:\d{3}|1000))】/g)
+ const marker=Array.from(markers).find(m=>test||query.startsWith(batch.tag+' ',m.index+m[0].length))
+ if(!marker)return null
+ const input=query.slice(marker.index).split(/\r?\n|<\/user_query>/,1)[0]
+ const id=marker[1],skill=skillByCode.get(marker[2])
  if(!skill)return null
  const job=byId.get(id)
  const reads=new Set(),calls=new Set(),ok=new Map()
@@ -160,7 +168,7 @@ function readLog(log){
  const done=!!terminal&&!resuming&&terminalIndex>events.findLastIndex(e=>e.role==='user')
  const error=done&&terminal.stopReason!=='end_turn'?(terminal.error?.code||terminal.stopReason||'failed'):''
  const creditsExhausted=!!error && (!terminal.sessionId||terminal.sessionId===user.sessionId) &&
-   creditFailure(terminal) && (!batch.board||input[0].startsWith(byId.get(id)?.prompt))
+   creditFailure(terminal) && (!batch.board||input.startsWith(job?.prompt))
  // Only retry unbilled refusals for the exact task. A plain 429 or an
  // assistant message is never sufficient to authorize spending.
  const startedWork=events.some(e=>e.type==='function_call'||e.type==='function_call_result')||usage.length>0
@@ -168,7 +176,7 @@ function readLog(log){
    events.findLast(e=>e.type==='message'&&e.role==='user')===user &&
    !events.some(e=>e.type==='function_call'||e.type==='function_call_result') &&
    (credits===null||credits===0) && (!terminal.sessionId||terminal.sessionId===user.sessionId) &&
-   !!job && input[0].split('</user_query>')[0].trimEnd()===job.prompt
+   !!job && input.trimEnd()===job.prompt
  const quota=quotaRefused?{
    quotaToken:terminal.id||String(terminal.timestamp||events.indexOf(terminal)),
    quotaResetAt:quotaResetAt(terminal.error)
@@ -177,8 +185,8 @@ function readLog(log){
  // Retry only a settled turn that did not deliver a verifiable result.
  // Keep uncertain charges, unrelated questions and partial writes out of retries.
  const missed=done && !error && !otherQuestion && (!ok.size||!answer.trim()) &&
-   Number.isFinite(credits) && credits>=0 && !!job && input[0].split('</user_query>')[0].trimEnd()===job.prompt
- return {error,creditsExhausted,startedWork,...(missed?{retryIncomplete:true}:{}),...quota,id,skill,model,credits,done,input:input[0].split('</user_query>')[0],time:new Date(user.timestamp).toISOString(),count:ok.size,receipt:[...ok.values()].join('|'),answer,log}
+   Number.isFinite(credits) && credits>=0 && !!job && input.trimEnd()===job.prompt
+ return {error,creditsExhausted,startedWork,...(missed?{retryIncomplete:true}:{}),...quota,id,skill,model,credits,done,input,time:new Date(user.timestamp).toISOString(),count:ok.size,receipt:[...ok.values()].join('|'),answer,log}
 }
 if(process.argv.includes('--test')){require('./WB700-check.cjs')({fs,path,keys,readLog});process.exit(0)}
 const handoff=process.argv.includes('--handoff')
@@ -188,17 +196,26 @@ function stop(reason){
  process.exit(1)
 }
 if(!fs.existsSync(root)&&!check)stop('找不到 '+root+'。请先用当前 Windows 用户打开并登录 WorkBuddy 桌面客户端，确认日志目录。')
-let reads=0
+let reads=0,recentLogs=0
 // Each new task creates a date-stamped project. Always retain previously matched paths.
-const cachedDirs=new Set(Object.entries(cache).filter(([,entry])=>entry.row).map(([file])=>path.basename(path.dirname(file))))
+const cachedDirs=new Set(Object.entries(cache).filter(([,entry])=>entry.row).map(([file])=>path.relative(root,file).split(path.sep)[0]))
 const firstDay=new Date(batch.start-86400000).toISOString().slice(0,10)
-for(const dir of fs.existsSync(root)?fs.readdirSync(root):[]){
- const date=/-WorkBuddy-(\d{4}-\d\d-\d\d)-/.exec(dir)
- if(!date && !fs.lstatSync(path.join(root,dir)).isDirectory())continue
- if(date && process.argv.includes('--snapshot') && date[1]<firstDay && !cachedDirs.has(dir))continue
- for(const file of fs.readdirSync(path.join(root,dir)).filter(f=>f.endsWith('.jsonl'))){
- const log=path.join(root,dir,file),stat=fs.statSync(log),stamp='skills-v6-'+batch.tag+'-'+stat.size+'-'+stat.mtimeMs
+// Accept direct logs and one session directory below a project. Do not
+// follow links or recursively walk arbitrary user workspaces on each poll.
+function* logFiles(folder,depth=0){
+ for(const entry of fs.readdirSync(folder,{withFileTypes:true})){
+  if(entry.isSymbolicLink())continue
+  if(entry.isFile()&&entry.name.endsWith('.jsonl'))yield path.join(folder,entry.name)
+  if(!entry.isDirectory()||depth>=2)continue
+  const date=depth===0&&/-WorkBuddy-(\d{4}-\d\d-\d\d)-/.exec(entry.name)
+  if(date && process.argv.includes('--snapshot') && date[1]<firstDay && !cachedDirs.has(entry.name))continue
+  yield* logFiles(path.join(folder,entry.name),depth+1)
+ }
+}
+for(const log of fs.existsSync(root)?logFiles(root):[]){
+ const stat=fs.statSync(log),stamp='skills-v7-'+batch.tag+'-'+stat.size+'-'+stat.mtimeMs
  if(stat.mtimeMs<batch.start)continue
+ recentLogs++
  if(cache[log]?.stamp!==stamp){reads++;cache[log]={stamp,row:readLog(log)}}
  const row=cache[log].row
  if(!row)continue
@@ -209,7 +226,7 @@ for(const dir of fs.existsSync(root)?fs.readdirSync(root):[]){
  result=!j.re?'待人工复核':new RegExp(j.re,'i').test(row.answer.replace(/[\s*]/g,''))?'初检符合，待复核':'初检异常，待复核'
  }
  records.push({...row,qaId:j?.qaId,expected:verified?.expected||j?.expected,model:row.model||verified?.model||'待核验',result})
- }}
+}
 // A handoff carries confirmed completions only. Never use a pending reservation
 // as evidence of success. A local copy of the same event takes precedence.
 const local=new Map(records.map(r=>[r.id+'|'+r.time,r]))
@@ -243,10 +260,18 @@ const incomplete=jobs.filter(j=>seen.has(j.id)&&!completed.has(j.id)).map(j=>j.i
 const activeFile=path.join(__dirname,'WB-active.json')
 const state=fs.existsSync(activeFile)?JSON.parse(fs.readFileSync(activeFile)):null
 if(state&&state.tag!==batch.tag)stop('待确认任务与批次不一致，请解压到新目录，勿混用不同批次的文件。')
+let pendingJob
 for(const [key,entry] of Object.entries(state?.active||{})){
  const known=records.find(r=>r.id===key&&r.attempt===entry.attempt)
+ const job=byId.get(key)
+ if(entry.hy && known && !known.done && !known.startedWork && job && known.input===job.prompt){
+  pendingJob={...job,attempt:entry.attempt}
+ }
  if(!known&&(entry.ack||check||handoff)){
-  stop('找不到 '+key+' 第 '+entry.attempt+' 次的日志。检查 '+root+' 和批次 '+batch.tag+'。换机请从原电脑导出已核对的进度，勿删除 WB-active.json 强行重发。')
+  const status=entry.uiCredit||entry.continuing?'积分续用已登记，勿重复点击。':
+    entry.hy&&!entry.ack?'如有续用按钮，请打开原会话，显示任务编号后运行 resume.bat。':'换机请从原电脑导出已核对的进度。'
+  stop('找不到 '+key+' 第 '+entry.attempt+' 次的日志。批次 '+batch.tag+'，日志目录 '+root+
+    '，批次开始后更新的 JSONL 文件 '+recentLogs+' 个，本批匹配 '+local.size+' 条。'+status+'勿删除 WB-active.json 强行重发。')
  }
 }
 // An older copy may have only the cache and no active task. Fail closed
@@ -296,7 +321,7 @@ if(!polling){
 }
 // Use a single snapshot so a manual report refresh can't mix two generations.
 if(process.argv.includes('--snapshot')){
- process.stdout.write(JSON.stringify({tag:batch.tag,records,remaining,incomplete}))
+ process.stdout.write(JSON.stringify({tag:batch.tag,records,remaining,incomplete,pendingJob}))
 }else{
  console.log({reads,submitted:records.length,running:records.filter(r=>!r.done).length,
   remaining:remaining.length,passed:summary.reduce((s,r)=>s+r.passed,0)})

@@ -101,7 +101,7 @@ def editor_text(value):
 MODEL_PREFIX = re.compile(r"^\s*(?:Select\s+model|选择模型)\s*[:：]\s*\S", re.I)
 HY_MODEL = re.compile(
     r"(?:(?:Selectmodel|选择模型)[:：])?Hy4\.1-?flash"
-    r"(?:new|限时免费|免费|(?:免费(?:额度|次数))?(?:暂时用尽|已用尽|已用完)|\d+(?:\.\d+)?x)*", re.I)
+    r"(?:new|限时免费|免费|消耗积分|(?:免费(?:额度|次数))?(?:暂时用尽|已用尽|已用完)|\d+(?:\.\d+)?x)*", re.I)
 
 
 def model_text(label):
