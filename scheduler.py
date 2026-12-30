@@ -14,6 +14,10 @@ class CreditsExhausted(RuntimeError):
     """WorkBuddy explicitly refused a request because of its credit balance."""
 
 
+class MissingLog(RuntimeError):
+    """Run a final read-only search before pausing the reserved turn."""
+
+
 def concurrency_of(config):
     value = config.get("concurrency", 1)
     if type(value) is not int or value < 1:
@@ -62,6 +66,11 @@ class Scheduler:
                 raise RuntimeError("Batch changed. Check batch.json and WB-active.json.")
             self.active = state["active"]
             self.retry_at = state["retry_at"]
+            # An unacknowledged reservation from an earlier process may have
+            # already received a reply. Recover only the original conversation.
+            for entry in self.active.values():
+                if not entry.get("ack") and not entry.get("continuing"):
+                    entry["originalOnly"] = True
         info("concurrency", self.limit, "resuming", list(self.active))
 
     def save(self):
@@ -101,6 +110,12 @@ class Scheduler:
             if state.get("ack"):
                 return None
             job = next((j for j in snapshot["remaining"] if j["id"] == key), None)
+        elif state.get("originalOnly") and quota_refusal(row):
+            # Only the original conversation's own credit action is allowed.
+            retry = next((j for j in snapshot["remaining"] if j["id"] == key), None)
+            if not retry or retry["attempt"] != attempt + 1 or row.get("input") != retry.get("prompt"):
+                return None
+            job = dict(retry, attempt=attempt)
         else:
             if (row["done"] or row.get("startedWork") or row.get("count") or row.get("error")
                     or row.get("credits") is not None):
@@ -181,8 +196,9 @@ class Scheduler:
                     if state.get("uiCredit"):
                         raise RuntimeError("积分续用已登记，尚无日志，为避免重复扣费已暂停 " + key +
                                            "。请运行 check-progress.bat 核对，勿重复点击。")
-                    raise RuntimeError("missing log " + key + "，未重新发送。请运行 check-progress.bat。"
-                                       "如有积分续用提示，打开原会话并让任务编号可见，运行 resume.bat。")
+                    state["originalOnly"] = True
+                    raise MissingLog("missing log " + key + "，已保留原任务，未重发。请运行 check-progress.bat。"
+                                     "原会话已有回复时请勿补发或点击积分按钮，核对本机日志目录和时间。")
                 awaiting = True
                 continue
             if state.get("continuing") and state["continuing"] == row.get("quotaToken"):
@@ -204,7 +220,15 @@ class Scheduler:
                 if elapsed >= TASK_TIMEOUT:
                     raise RuntimeError("pending " + key)
                 continue
+            if state.get("originalOnly") and quota_refusal(row):
+                if elapsed >= ACK_TIMEOUT:
+                    raise RuntimeError(key + " 原任务限额中断，请打开原会话核对续用提示，未新建任务。")
+                awaiting = True
+                continue
             info(key, row["error"] or "completed", row["count"], row["credits"])
+            if state.get("originalOnly") and (row.get("retryIncomplete") or row["error"] == NETWORK_ERROR):
+                self.save()
+                raise RuntimeError(key + " 找到原会话，但缺少完整回执。已保留进度，未重新发送。")
             if (quota_refusal(row) and self.hy_credits and
                     (not state["paid"] or (state.get("hy") and not state.get("continuing")))):
                 info(key, "免费限额中断，等待核对 Hy4.1 flash 续用按钮")
@@ -293,24 +317,32 @@ class Scheduler:
         check_stop()
 
 
-def run(config, limit, refresh, guard, online, prepare, send, check_stop=lambda: None, *, credit_ui=None):
+def run(config, limit, refresh, guard, online, prepare, send, check_stop=lambda: None, *, credit_ui=None, recover=None):
     check_stop()
     snapshot = refresh()
     scheduler = Scheduler(config, snapshot["tag"])
     try:
-        return dispatch(scheduler, limit, refresh, guard, online, prepare, send, snapshot, credit_ui)
+        return dispatch(scheduler, limit, refresh, guard, online, prepare, send, snapshot, credit_ui, recover)
     except CreditsExhausted as exc:
         info("WorkBuddy 积分不足，停止创建任务，等待在途任务结束，最多 60 秒。", str(exc))
         scheduler.settle(refresh, check_stop)
         return "credits"
 
 
-def dispatch(scheduler, limit, refresh, guard, online, prepare, send, snapshot, credit_ui=None):
+def dispatch(scheduler, limit, refresh, guard, online, prepare, send, snapshot, credit_ui=None, recover=None):
     offline_until = 0
     online_until = 0
     while True:
         guard()
-        action, job = scheduler.plan(snapshot, limit)
+        try:
+            action, job = scheduler.plan(snapshot, limit)
+        except MissingLog:
+            if recover is None:
+                raise
+            info("未确认原任务，扩大本机日志查找范围，不重复发送")
+            snapshot = recover()
+            guard()
+            action, job = scheduler.plan(snapshot, limit)
         if action == "done":
             info("runner finished", "remaining", len(snapshot["remaining"]))
             return "finished" if not snapshot["remaining"] else None

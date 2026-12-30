@@ -132,7 +132,7 @@ def is_blank(value, placeholder):
     return is_placeholder(text) if text else is_placeholder(placeholder)
 
 
-def visible(control, window=None):
+def visible(control, window=None, *, require_hit=False):
     box = control.BoundingRectangle
     if box.width() <= 0 or box.height() <= 0:
         return False
@@ -142,7 +142,7 @@ def visible(control, window=None):
     frame = window.BoundingRectangle
     if not (frame.left <= x < frame.right and frame.top <= y < frame.bottom):
         return False
-    if not getattr(control, "IsOffscreen", False):
+    if not require_hit and not getattr(control, "IsOffscreen", False):
         return True
     # A virtual display can have stale accessibility visibility information.
     # Resolve the center to the same element or its child. Never click by

@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from scheduler import CreditsExhausted, Scheduler, check_paid, concurrency_of, run, NETWORK_ERROR
+from scheduler import CreditsExhausted, Scheduler, check_paid, concurrency_of, dispatch, run, NETWORK_ERROR
 
 SOURCE = Path(__file__).resolve().parent
 CONFIG = {"budget": 2000, "concurrency": 2, "times": 1, "allowPaid": False}
@@ -56,6 +56,31 @@ class OfflineTests(unittest.TestCase):
         self.assertEqual(s.plan(snapshot([row("A")], [job("B")]), 5), ("send", job("B")))
         with self.assertRaisesRegex(RuntimeError, "missing log"):
             self.scheduler().plan(missing, 5)
+
+    def test_timeout_search_once_recovers_without_a_new_send(self):
+        s = self.scheduler()
+        s.reserve(job("A"), True)
+        s.started["A"] -= 60
+        calls = []
+        def recover():
+            calls.append(True)
+            return snapshot([row("A", True, credits=1)], [])
+        reason = dispatch(s, 2, self.fail, lambda: None, self.fail, self.fail, self.fail,
+                          snapshot([], [job("A")]), recover=recover)
+        self.assertEqual(reason, "finished")
+        self.assertEqual(calls, [True])
+        self.assertFalse(self.scheduler().active)
+
+    def test_empty_extended_search_preserves_reservation(self):
+        s = self.scheduler()
+        s.reserve(job("A"), True)
+        s.started["A"] -= 60
+        missing = snapshot([], [job("A")])
+        before = self.state.read_bytes()
+        with self.assertRaisesRegex(RuntimeError, "未重发"):
+            dispatch(s, 2, self.fail, lambda: None, self.fail, self.fail, self.fail,
+                     missing, recover=lambda: missing)
+        self.assertEqual(before, self.state.read_bytes())
 
     def test_resize_and_drain(self):
         a, b, c = row("A"), row("B"), job("C")

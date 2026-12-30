@@ -99,6 +99,24 @@ def find(page, kind, name):
     return next((obj for label, obj in page[kind] if label == name), None)
 
 
+def new_task_page(page, window):
+    # After a skill is picked, 5.14.2 replaces the shortcut row with
+    # recommendations. The "新建任务" sidebar item exists in conversations too.
+    shortcut = find(page, "ButtonControl", "创作文档")
+    if shortcut and visible(shortcut, window):
+        return True
+    tab = find(page, "TabItemControl", "新建任务")
+    if not tab:
+        return False
+    labels = [label for label, obj in page["TextControl"] + page["ButtonControl"]
+              if ("为你推荐" in label or "我帮你" in label) and visible(obj, window)]
+    if any(re.fullmatch(r"为你推荐|WorkBuddy[,，]?我帮你", "".join(label.split())) for label in labels):
+        return True
+    get_selection = getattr(tab, "GetSelectionItemPattern", None)
+    selection = get_selection() if get_selection else None
+    return bool(selection and selection.IsSelected)
+
+
 RATE = re.compile(r"(\d+(?:\.\d+)?)x", re.I)
 
 
@@ -283,7 +301,7 @@ class TaskUI:
         if not self.hy_credits or self.credit_confirmed:
             return None
         page = self.page()
-        if find(page, "ButtonControl", "创作文档") or credit_button(page) is None:
+        if credit_button(page) is None or new_task_page(page, self.window):
             return None
         # WorkBuddy may split the marker across several accessible text nodes.
         prefix = job["prompt"].split(" ", 1)[0]
@@ -538,7 +556,7 @@ class TaskUI:
         return None, "输入框不可读或不可见"
 
     def _same_draft(self, page, job):
-        return (find(page, "ButtonControl", "创作文档") is not None and
+        return (new_task_page(page, self.window) and
                 skill_chip(page, job["name"], self.window) is not None and
                 self._match_editor(page, job["name"], job["prompt"])[0] is not None)
 
@@ -620,9 +638,14 @@ class TaskUI:
                     or not send_label(button.Name, button) or not visible(button, self.window) or not button.IsEnabled):
                 status = "点击前控件状态改变，重新核对"
                 return None
-            if button.IsOffscreen:
-                info(job["id"], "已通过窗口范围和控件命中复核发送按钮")
-            return button
+            # Calling the UIA action directly avoids a cursor move to a stale
+            # screen coordinate when the composer changes height in VMware.
+            get_invoke = getattr(button, "GetInvokePattern", None)
+            invoke = get_invoke() if get_invoke else None
+            if invoke is None and not visible(button, self.window, require_hit=True):
+                status = "发送按钮中心未命中，检查遮挡或缩放"
+                return None
+            return button, invoke
         recheck = object()
         button = self.wait(ready, SEND_TIMEOUT, lambda:
             f"{job['id']} 发送前检查超时（{SEND_TIMEOUT}秒），{status}。已保留草稿，未发送。")
@@ -630,9 +653,15 @@ class TaskUI:
             self.free_button = None
             info(job["id"], "Hy4.1 flash 额度状态改变，保留草稿重新核对，尚未发送")
             return False
-        # No retry is allowed after this point, even if the click raises.
+        button, invoke = button
+        # Persist before the one action. Even an unsuccessful Invoke can
+        # have reached the client, so never follow it with a second click.
         reserve()
-        button.Click(simulateMove=False, waitTime=.06)
+        if invoke is not None:
+            if not invoke.Invoke(waitTime=.06):
+                info(job["id"], "发送控件未返回成功，不重复点击")
+        else:
+            button.Click(simulateMove=False, waitTime=.06)
         self.last_sent = (job["id"], job["attempt"])
-        info(job["id"], "submitted")
+        info(job["id"], "已尝试发送，等待 WorkBuddy 日志确认", "UIA" if invoke is not None else "鼠标")
         return True

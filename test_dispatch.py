@@ -246,6 +246,43 @@ class DispatchTests(unittest.TestCase):
         reserve.assert_called_once()
         click.assert_called_once()
 
+    def test_invoke_is_a_single_attempt_even_if_outcome_is_unknown(self):
+        job = self.buddy.job
+        self.ui.prepare(job, [])
+        page = self.buddy.read()
+        self.ui.reader = SimpleNamespace(read=lambda: page)
+        button = page["ButtonControl"][-1][1]
+        for result in (True, False, OSError("lost response")):
+            with self.subTest(result=result):
+                calls = []
+                def invoke(**kwargs):
+                    calls.append("invoke")
+                    if isinstance(result, OSError):
+                        raise result
+                    return result
+                button.GetInvokePattern = lambda: SimpleNamespace(Invoke=invoke)
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    try:
+                        self.ui.send(job, lambda: calls.append("reserve"))
+                    except OSError as exc:
+                        self.assertIs(exc, result)
+                self.assertEqual(calls, ["reserve", "invoke"])
+                self.assertNotIn("submitted", output.getvalue())
+                self.assertEqual(self.buddy.sent, 0)
+
+    def test_visible_button_behind_overlay_never_receives_coordinate_click(self):
+        job = self.buddy.job
+        self.ui.prepare(job, [])
+        self.ui.window = item("WorkBuddy")
+        overlay = SimpleNamespace(GetParentControl=lambda: None)
+        with patch("wb_dispatch.SEND_TIMEOUT", 0), \
+                patch.object(u, "ControlsAreSame", return_value=False), \
+                patch.object(u, "ControlFromPoint", return_value=overlay):
+            with self.assertRaisesRegex(RuntimeError, "中心未命中"):
+                self.ui.send(job, self.fail)
+        self.assertEqual(self.buddy.sent, 0)
+
     def test_virtual_display_requires_same_control_at_button_center(self):
         job = self.buddy.job
         self.ui.prepare(job, [])

@@ -195,30 +195,101 @@ function stop(reason){
  console.error('暂停提交。'+reason)
  process.exit(1)
 }
-if(!fs.existsSync(root)&&!check)stop('找不到 '+root+'。请先用当前 Windows 用户打开并登录 WorkBuddy 桌面客户端，确认日志目录。')
-let reads=0,recentLogs=0
-// Each new task creates a date-stamped project. Always retain previously matched paths.
-const cachedDirs=new Set(Object.entries(cache).filter(([,entry])=>entry.row).map(([file])=>path.relative(root,file).split(path.sep)[0]))
-const firstDay=new Date(batch.start-86400000).toISOString().slice(0,10)
-// Accept direct logs and one session directory below a project. Do not
-// follow links or recursively walk arbitrary user workspaces on each poll.
-function* logFiles(folder,depth=0){
- for(const entry of fs.readdirSync(folder,{withFileTypes:true})){
-  if(entry.isSymbolicLink())continue
-  if(entry.isFile()&&entry.name.endsWith('.jsonl'))yield path.join(folder,entry.name)
-  if(!entry.isDirectory()||depth>=2)continue
-  const date=depth===0&&/-WorkBuddy-(\d{4}-\d\d-\d\d)-/.exec(entry.name)
-  if(date && process.argv.includes('--snapshot') && date[1]<firstDay && !cachedDirs.has(entry.name))continue
-  yield* logFiles(path.join(folder,entry.name),depth+1)
+const activeFile=path.join(__dirname,'WB-active.json')
+const state=fs.existsSync(activeFile)?JSON.parse(fs.readFileSync(activeFile)):null
+if(state&&state.tag!==batch.tag)stop('待确认任务与批次不一致，请解压到新目录，勿混用不同批次的文件。')
+const pending=Object.keys(state?.active||{}).map(k=>byId.get(k)).filter(Boolean)
+const recover=pending.length>0&&(check||process.argv.includes('--recover-logs'))
+if(check&&recover)console.log('正在核对待确认任务的原始会话，历史日志较多时可能需要几十秒。不会发送任务。')
+const home=path.dirname(root)
+const roots=[]
+if(fs.existsSync(root))roots.push(root)
+// Stay inside the current user's WorkBuddy data. Some profiles have their
+// own projects directory. Never follow a junction to another user's data.
+if(fs.existsSync(home)){
+ for(const entry of fs.readdirSync(home,{withFileTypes:true})){
+  if(!entry.isDirectory()||entry.isSymbolicLink()||!/^(?:user-)?[0-9a-f-]{36}(?:-personal)?$/i.test(entry.name))continue
+  const folder=path.join(home,entry.name,'projects')
+  if(fs.lstatSync(folder,{throwIfNoEntry:false})?.isDirectory())roots.push(folder)
  }
 }
-for(const log of fs.existsSync(root)?logFiles(root):[]){
- const stat=fs.statSync(log),stamp='skills-v7-'+batch.tag+'-'+stat.size+'-'+stat.mtimeMs
- if(stat.mtimeMs<batch.start)continue
- recentLogs++
- if(cache[log]?.stamp!==stamp){reads++;cache[log]={stamp,row:readLog(log)}}
+if(!roots.length&&!check)stop('找不到 '+root+'。请先用当前 Windows 用户打开并登录 WorkBuddy 桌面客户端，确认日志目录。')
+let reads=0,recentLogs=0,totalLogs=0,olderMatches=0,latestTime=0,unreadable=0
+const traces=new Set()
+// Each new task creates a date-stamped project. Always retain previously matched paths.
+const cachedDirs=new Set()
+for(const [file,entry] of Object.entries(cache)){
+ if(!entry.row)continue
+ let parent=path.dirname(file)
+ while(parent!==path.dirname(parent)&&parent!==home){
+  cachedDirs.add(parent)
+  parent=path.dirname(parent)
+ }
+}
+const firstDay=new Date(batch.start-86400000).toISOString().slice(0,10)
+// Keep nested sessions in recent projects on the fast path. Revisit older
+// projects on explicit recovery and retain directories with known receipts.
+function* logFiles(folder,depth=0){
+ let entries
+ try{entries=fs.readdirSync(folder,{withFileTypes:true})}
+ catch(err){
+  if(!recover||!['EACCES','EPERM','ENOENT'].includes(err.code))throw err
+  unreadable++;return
+ }
+ for(const entry of entries){
+  if(entry.isSymbolicLink())continue
+  const file=path.join(folder,entry.name)
+  if(entry.isFile()&&/\.jsonl$/i.test(entry.name))yield file
+  if(!entry.isDirectory()||depth>=8)continue
+  const date=depth===0&&/-WorkBuddy-(\d{4}-\d\d-\d\d)-/.exec(entry.name)
+  if(date&&!recover&&date[1]<firstDay&&process.argv.includes('--snapshot')&&!cachedDirs.has(file))continue
+  yield* logFiles(file,depth+1)
+ }
+}
+// A VM can restore a file with an old modification time. Probe only the
+// beginning of old sessions, then require the full original question in
+// the first user event. An ID in a title or assistant response is not proof.
+const head=Buffer.alloc(65536)
+function probe(log){
+ const fd=fs.openSync(log,'r')
+ try{
+  const text=head.toString('utf8',0,fs.readSync(fd,head,0,head.length,0))
+  let found=false
+  for(const job of pending){
+   if((job.qaId&&text.includes(job.qaId))||(text.includes(batch.tag)&&text.includes(job.id))){
+    traces.add(job.id);found=true
+   }
+  }
+  return found
+ }finally{fs.closeSync(fd)}
+}
+for(const folder of roots)for(const log of logFiles(folder)){
+ const stat=fs.statSync(log,{throwIfNoEntry:false})
+ if(!stat)continue
+ const stamp='skills-v8-'+batch.tag+'-'+stat.size+'-'+stat.mtimeMs
+ totalLogs++
+ latestTime=Math.max(latestTime,stat.mtimeMs)
+ const old=stat.mtimeMs<batch.start
+ if(!old)recentLogs++
+ const prior=cache[log]?.row
+ const retained=prior?.input?.includes('【'+prior.id+'】'+batch.tag+' ')
+ if(old&&!retained&&!recover)continue
+ if(recover&&!retained){
+  try{if(!probe(log)&&old)continue}
+  catch(err){
+   if(!['EACCES','EPERM','ENOENT','EBUSY'].includes(err.code))throw err
+   unreadable++;continue
+  }
+ }
+ if(cache[log]?.stamp!==stamp||recover){
+  const row=readLog(log)
+  if(retained&&(!row||row.id!==prior.id||row.input!==prior.input))stop('原会话日志已变更，请核对 '+prior.id+'，未重新发送。')
+  if(old&&!retained&&(!row||!pending.some(j=>j.id===row.id&&row.input.trimEnd()===j.prompt)))continue
+  reads++;cache[log]={stamp,row}
+ }
  const row=cache[log].row
  if(!row)continue
+ if(old)olderMatches++
  const j=byId.get(row.id),verified=reviewed.find(x=>x.id===row.id&&x.receipt===row.receipt&&x.answer===row.answer)
  let result=row.done?'待核验':'执行中'
  if(row.error)result=row.error;else if(verified)result='通过'
@@ -257,22 +328,32 @@ for(const r of records){
 
 const remaining=jobs.filter(j=>!seen.has(j.id)).map(j=>({...j,attempt:(tries.get(j.id)||0)+1})).sort((a,b)=>b.attempt-a.attempt)
 const incomplete=jobs.filter(j=>seen.has(j.id)&&!completed.has(j.id)).map(j=>j.id)
-const activeFile=path.join(__dirname,'WB-active.json')
-const state=fs.existsSync(activeFile)?JSON.parse(fs.readFileSync(activeFile)):null
-if(state&&state.tag!==batch.tag)stop('待确认任务与批次不一致，请解压到新目录，勿混用不同批次的文件。')
+if(check&&recover){
+ console.log('本批开始时间 '+new Date(batch.start).toLocaleString()+'，检查项目目录 '+roots.length+
+   ' 个，JSONL 总数 '+totalLogs+'，最近修改 '+(latestTime?new Date(latestTime).toLocaleString():'无')+
+   '，按原始问题找回旧时间日志 '+olderMatches+' 条，不可读 '+unreadable+' 个。')
+}
 let pendingJob
 for(const [key,entry] of Object.entries(state?.active||{})){
  const known=records.find(r=>r.id===key&&r.attempt===entry.attempt)
  const job=byId.get(key)
+ if(known&&!known.imported&&job?.qaId&&known.input.trimEnd()!==job.prompt){
+  stop(key+' 找到同批次编号，但 QA 编号或问题内容不符，请核对原会话，未重新发送。')
+ }
  if(entry.hy && known && !known.done && !known.startedWork && job && known.input===job.prompt){
   pendingJob={...job,attempt:entry.attempt}
  }
  if(!known&&(entry.ack||check||handoff)){
   const status=entry.uiCredit||entry.continuing?'积分续用已登记，勿重复点击。':
     entry.hy&&!entry.ack?'如有续用按钮，请打开原会话，显示任务编号后运行 resume.bat。':'换机请从原电脑导出已核对的进度。'
+  const reason=traces.has(key)?'检测到编号痕迹，但无法核对原始用户消息。':
+    !totalLogs?'当前用户目录未发现会话日志。':!recentLogs?'已检查旧文件，请核对客户端的 Windows 用户、会话存储位置和虚拟机时间。':''
   stop('找不到 '+key+' 第 '+entry.attempt+' 次的日志。批次 '+batch.tag+'，日志目录 '+root+
-    '，批次开始后更新的 JSONL 文件 '+recentLogs+' 个，本批匹配 '+local.size+' 条。'+status+'勿删除 WB-active.json 强行重发。')
+    '，批次开始后更新的 JSONL 文件 '+recentLogs+' 个，本批匹配 '+local.size+' 条。'+reason+
+    '已有回复时不要补发。'+status+'勿删除 WB-active.json 强行重发。')
  }
+ if(check&&known)console.log(key+' 第 '+entry.attempt+' 次已找到日志，'+
+   (known.done?'已结束':'执行中')+'，已核验技能调用 '+known.count+' 次，积分 '+(known.credits??'待核对')+'。')
 }
 // An older copy may have only the cache and no active task. Fail closed
 // instead of replacing the old queue with an empty history.

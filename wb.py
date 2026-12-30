@@ -58,10 +58,12 @@ def guard():
 next_report = 0
 
 
-def refresh():
+def refresh(*, recover=False):
     global next_report
     full = time.monotonic() >= next_report
     args = ["node", "WB700.cjs", "--snapshot"]
+    if next_report == 0 or recover:
+        args.append("--recover-logs")
     if not full:
         args.append("--poll")
     result = subprocess.run(args, stdout=subprocess.PIPE)
@@ -89,7 +91,8 @@ if __name__ == "__main__":
     ui = TaskUI(w, config, guard)
     try:
         finish_reason = run(config, sys.maxsize, refresh, ui.poll_guard, online,
-                            ui.prepare, ui.send, check_stop, credit_ui=ui)
+                            ui.prepare, ui.send, check_stop, credit_ui=ui,
+                            recover=lambda: refresh(recover=True))
     finally:
         if monitor:
             monitor.close()

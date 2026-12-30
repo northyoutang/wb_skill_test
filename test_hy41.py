@@ -150,6 +150,48 @@ class CreditTests(unittest.TestCase):
         new = dict(self.failed,attempt=2,error="",quotaToken=None,credits=2,count=1,answer="ok")
         self.assertEqual(self.scheduler().plan(dict(snap,records=[self.failed,new],remaining=[]),1)[0],"done")
 
+    def test_reply_after_restart_never_resends_identical_recommended_draft(self):
+        self.buddy.model = "Hy4.1 flash 消耗积分"
+        self.buddy.offer = self.buddy.interrupted = False
+        self.buddy.text = self.job["name"] + self.job["prompt"]
+        page = self.buddy.read()
+        page["ButtonControl"].pop(0)
+        page["TextControl"].append(("为你推荐", item("为你推荐")))
+        self.ui.reader = Mock(read=lambda: page)
+        self.assertTrue(self.ui._same_draft(page, self.job))
+        self.assertIsNone(self.ui.pending_offer(self.job))
+        self.scheduler().reserve(self.job, True, hy=True)
+        missing = dict(tag="batch", records=[], remaining=[self.job])
+        success = dict(self.failed, error="", quotaToken=None, count=1, credits=0.8, answer="ok")
+        done = dict(missing, records=[success], remaining=[])
+        with patch("scheduler.time.sleep"):
+            outcome = dispatch(self.scheduler(), 10, lambda:done, lambda:None,
+                               self.fail, self.fail, self.fail, missing, self.ui)
+        self.assertEqual(outcome, "finished")
+        self.assertEqual((self.buddy.sent, self.buddy.credits), (0, 0))
+        self.assertFalse(self.scheduler().active)
+
+    def test_recovered_unacknowledged_turn_cannot_be_requeued(self):
+        self.scheduler().reserve(self.job, True, hy=True)
+        for row in (dict(self.failed, retryIncomplete=True, error="", credits=1, quotaToken=None),
+                    dict(self.failed, error="http_connection_failed", quotaToken=None)):
+            snap = dict(tag="batch", records=[row], remaining=[self.retry])
+            with self.assertRaisesRegex(RuntimeError, "未重新发送"):
+                self.scheduler().plan(snap, 5)
+            self.assertIn(self.job["id"], self.scheduler().active)
+
+    def test_late_quota_after_restart_only_resumes_original_conversation(self):
+        snap = self.pending_conversation()
+        self.scheduler().reserve(self.job, True, hy=True)
+        refused = dict(snap, records=[self.failed], remaining=[dict(self.job, attempt=2)])
+        success = dict(self.failed, error="", quotaToken=None, count=1, credits=1, answer="ok")
+        done = dict(snap, records=[success], remaining=[])
+        refresh = Mock(side_effect=[refused, done])
+        outcome = dispatch(self.scheduler(), 10, refresh, lambda:None,
+                           self.fail, self.fail, self.fail, refused, self.ui)
+        self.assertEqual(outcome, "finished")
+        self.assertEqual((self.buddy.sent, self.buddy.credits), (0, 1))
+
     def test_credit_badge_is_not_a_credit_button(self):
         self.buddy.interrupted = self.buddy.offer = False
         for name in ("Hy4.1 flash 消耗积分","Hy4.1 flash（消耗积分）"):

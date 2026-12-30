@@ -14,7 +14,13 @@ def message(e):return ''.join(c.get('text','') for c in e.get('content',[]) if i
 def find_log(folder,ident,specified):
     if specified:
         f=Path(specified).resolve()
-        check(f.is_relative_to(folder) and f.suffix=='.jsonl','仅接受当前用户 WorkBuddy 项目目录中的 JSONL')
+        # Match the launcher's project roots, never arbitrary user-supplied
+        # locations. Resolve first so a linked child cannot escape a profile.
+        relative=f.relative_to(folder.parent).parts if f.is_relative_to(folder.parent) else ()
+        profile=(len(relative)>=3 and relative[1]=='projects' and
+                 re.fullmatch(r'(?:user-)?[0-9a-f-]{36}(?:-personal)?',relative[0],re.I))
+        check((f.is_relative_to(folder) or profile) and f.suffix.lower()=='.jsonl',
+              '仅接受当前用户 WorkBuddy 项目目录中的 JSONL')
         return f
     candidates=sorted(folder.glob('*/*.jsonl'),key=lambda f:f.stat().st_mtime,reverse=True)[:80]
     found=[f for f in candidates if ident.encode() in f.read_bytes()]

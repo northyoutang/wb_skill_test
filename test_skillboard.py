@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import sys
@@ -14,6 +15,7 @@ import unittest
 from unittest.mock import patch
 
 import launcher
+from wb_log_status import describe
 from launcher import reset, TEXT_OUTPUTS, JSON_OUTPUTS
 from skillboard.auto import finalize
 from skillboard.evidence import extract, make_report
@@ -384,6 +386,87 @@ class BoardTests(unittest.TestCase):
             self.assertIn('勿重复点击' if clicked else '打开原会话',result.stderr)
             self.assertNotIn(job['prompt'],result.stderr)
             self.assertEqual(read(self.root/'WB-active.json'),state)
+
+    def reserved_log(self):
+        job=self.snapshot()['remaining'][0]
+        write(self.root/'WB-active.json',dict(tag=self.batch['tag'],active={
+            job['id']:dict(attempt=1,paid=True,hy=True)},retry_at={}))
+        return job
+
+    def recover_logs(self):
+        return json.loads(subprocess.check_output(['node','WB700.cjs','--snapshot','--recover-logs'],
+                                                  cwd=self.root,env=self.env))
+
+    def test_recover_finished_deep_old_log_and_keep_on_normal_polls(self):
+        job=self.reserved_log()
+        self.generate(job)
+        folder=self.logs.parent/'test-WorkBuddy-2000-01-01-demo'/'sessions'/'nested'/'messages'
+        folder.mkdir(parents=True)
+        log=folder/'case.JSONL'
+        (self.logs/'1.jsonl').rename(log)
+        os.utime(log,(946684800,946684800))
+        before=read(self.root/'WB-active.json')
+        self.assertFalse(self.snapshot()['records'])
+        out=subprocess.check_output(['node','WB700.cjs','--check-progress'],cwd=self.root,
+                                    env=self.env,encoding='utf8')
+        self.assertIn('找回旧时间日志 1 条',out)
+        self.assertIn('已核验技能调用 1 次',out)
+        self.assertNotIn(job['prompt'],out)
+        self.assertEqual(read(self.root/'WB-active.json'),before)
+        recovered=self.recover_logs()
+        self.assertEqual(len(recovered['records']),1)
+        self.assertNotIn(job['id'],[j['id'] for j in recovered['remaining']])
+        row=recovered['records'][0]
+        self.assertEqual(row['log'],str(log))
+        self.assertEqual(row['qaId'],job['qaId'])
+        self.assertEqual(self.snapshot()['records'],[row])
+        data,ev,case=review_data(self.root,self.cfg,self.home,row,job,catalog())
+        self.assertEqual(ev['receiptId'],'receipt1')
+        self.assertEqual(data['id'],job['qaId'])
+
+    def test_recover_does_not_accept_old_wrong_qa_or_unrelated_response(self):
+        job=self.reserved_log()
+        self.generate(dict(job,prompt=job['prompt'].replace(job['qaId'],'QA-'+'0'*32)))
+        self.generate(dict(job,prompt=job['prompt'].replace(self.batch['tag'],'other')),2)
+        for file in self.logs.glob('*.jsonl'):
+            os.utime(file,(946684800,946684800))
+        self.assertFalse(self.recover_logs()['records'])
+        self.assertIn(job['id'],read(self.root/'WB-active.json')['active'])
+
+    def test_profile_log_recovery_keeps_original_evidence_checks(self):
+        job=self.reserved_log()
+        self.generate(job)
+        folder=self.home/'.workbuddy'/('user-'+'a'*36+'-personal')/'projects'/'demo'
+        folder.mkdir(parents=True)
+        log=folder/'case.jsonl'
+        (self.logs/'1.jsonl').rename(log)
+        row=self.recover_logs()['records'][0]
+        data,ev,case=review_data(self.root,self.cfg,self.home,row,job,catalog())
+        self.assertEqual(data['id'],job['qaId'])
+        outside=self.home/'.workbuddy'/'other'/'projects'/'case.jsonl'
+        outside.parent.mkdir(parents=True)
+        shutil.copyfile(log,outside)
+        with self.assertRaisesRegex(ValueError,'仅接受当前用户'):
+            review_data(self.root,self.cfg,self.home,row,job,catalog(),outside)
+
+    def test_index_diagnostic_is_read_only_and_never_a_receipt(self):
+        job=self.reserved_log()
+        db=self.home/'.workbuddy'/'workbuddy.db'
+        self.assertIn('未找到',describe(self.home,self.batch['start']))
+        self.assertFalse(db.exists())
+        conn=sqlite3.connect(db)
+        with conn:
+            conn.execute('CREATE TABLE sessions (created_at INTEGER, transport TEXT, status TEXT, title TEXT)')
+            conn.executemany("INSERT INTO sessions VALUES (?,?,'completed',?)",
+                             [(0,'local','old'),(self.batch['start'],'cloud',job['prompt'])])
+        conn.close()
+        before=db.read_bytes()
+        result=describe(self.home,self.batch['start'])
+        self.assertIn('云端 1',result)
+        self.assertIn('本地 0',result)
+        self.assertNotIn(job['prompt'],result)
+        self.assertEqual(db.read_bytes(),before)
+        self.assertFalse(self.recover_logs()['records'])
 
     def test_credit_button_appends_workbuddy_5132_query_after_refusal(self):
         job=self.snapshot()['remaining'][0]
