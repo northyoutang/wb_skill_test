@@ -106,6 +106,46 @@ class DispatchTests(unittest.TestCase):
             self.task()
         self.assertEqual((self.buddy.menus, self.buddy.selected, self.buddy.sent), (1,0,2))
 
+    def test_5142_without_placeholder_submits_only_the_intended_job(self):
+        self.ui.hy_credits = True
+        self.buddy.model = "Hy4.1 flash 暂时用尽"
+        def read_page():
+            page = self.buddy.read()
+            page["TextControl"] = []
+            page["ButtonControl"][0][1].BoundingRectangle = u.Rect(620,496,750,550)
+            page["ButtonControl"][1][1].BoundingRectangle = u.Rect(1205,792,1490,835)
+            page["EditControl"][0][1].BoundingRectangle = u.Rect(627,612,1650,755)
+            search = item("搜索", self.fail)
+            search.GetValuePattern = lambda:SimpleNamespace(IsReadOnly=False,Value="")
+            page["EditControl"].insert(0,("搜索",search))
+            return page
+        self.ui.reader = SimpleNamespace(read=read_page)
+        job = self.buddy.job
+        reserve = Mock()
+        self.assertIs(self.ui.prepare(job,[]),True)
+        self.assertEqual(self.buddy.text,job["name"]+job["prompt"])
+        self.ui.send(job,reserve)
+        reserve.assert_called_once()
+        self.assertEqual((self.buddy.sent,self.buddy.menus),(1,0))
+
+    def test_restored_draft_before_slash_and_missing_model_stop_separately(self):
+        self.buddy.model = "Hy4.1 flash 暂时用尽"
+        self.ui.blank_page()
+        self.buddy.text = "private restored text"
+        self.ui.key = self.ui.click = self.fail
+        with patch("wb_dispatch.time.monotonic",side_effect=[0,0,13]):
+            with self.assertRaisesRegex(SystemExit,"草稿") as caught:
+                self.ui.select_skill(self.buddy.job["name"])
+            self.assertNotIn(self.buddy.text,str(caught.exception))
+        self.buddy.clear()
+        page = self.buddy.read()
+        page["ButtonControl"].pop(1)
+        self.ui.reader = SimpleNamespace(read=lambda:page)
+        with patch("wb_dispatch.time.monotonic",side_effect=[0,0,13]):
+            with self.assertRaisesRegex(SystemExit,"未能唯一识别模型选择按钮") as caught:
+                self.ui.blank_page()
+            self.assertNotIn("草稿",str(caught.exception))
+
     def test_resume_existing_draft_preserves_text_and_checks_model(self):
         job = dict(self.buddy.job, prompt="【QA-" + "a"*32 + "】【CXA-001】0123456789abcdef 问题正文")
         self.buddy.model = "Hy4.1 flash"

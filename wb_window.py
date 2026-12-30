@@ -120,12 +120,41 @@ def model_button(page):
     return candidates[0] if len(candidates) == 1 else None
 
 
+_PLACEHOLDER = re.compile(HINT + r"[？?]?(?:[@＠]添加上下文[，,]?[/／]调用技能(?:与指令)?)?")
+
+
+def is_placeholder(value):
+    return bool(_PLACEHOLDER.fullmatch(editor_text(value).replace(" ", "")))
+
+
 def is_blank(value, placeholder):
     text = editor_text(value)
-    prompt = editor_text(placeholder)
-    if prompt.startswith(HINT):
-        return not text or text == prompt
-    return text in (HINT, HINT + "？", HINT + "?")
+    return is_placeholder(text) if text else is_placeholder(placeholder)
+
+
+def visible(control, window=None):
+    box = control.BoundingRectangle
+    if box.width() <= 0 or box.height() <= 0:
+        return False
+    if window is None:
+        return not getattr(control, "IsOffscreen", False)
+    x, y = (box.left + box.right) // 2, (box.top + box.bottom) // 2
+    frame = window.BoundingRectangle
+    if not (frame.left <= x < frame.right and frame.top <= y < frame.bottom):
+        return False
+    if not getattr(control, "IsOffscreen", False):
+        return True
+    # A virtual display can have stale accessibility visibility information.
+    # Resolve the center to the same element or its child. Never click by
+    # screen position or accept a different window sitting over the editor.
+    hit = u.ControlFromPoint(x, y)
+    for _ in range(4):
+        if hit is None:
+            break
+        if u.ControlsAreSame(hit, control):
+            return True
+        hit = hit.GetParentControl()
+    return False
 
 
 CREDIT_NOTICE = (
@@ -221,10 +250,51 @@ def _credit_visible(window, item, trusted_surface):
     return False
 
 
+def _composer_layout(editor, page):
+    """5.14.2 can draw the placeholder without a UIA text node. Require
+    the new-task shortcut above and the model selector under this editor."""
+    model = model_button(page)
+    shortcuts = [obj for name, obj in page["ButtonControl"] if name == "创作文档"]
+    if not model or len(shortcuts) != 1:
+        return False
+    doc, button = shortcuts[0].BoundingRectangle, model[1].BoundingRectangle
+    if any(box.width() <= 0 or box.height() <= 0 for box in (doc, button)):
+        return False
+    # Relative to the toolbar height, so scaled displays need no pixel offsets.
+    unit = max(doc.height(), button.height())
+    return (editor.width() >= 2 * doc.width()
+            and all(editor.left <= (b.left+b.right)/2 <= editor.right for b in (doc, button))
+            and doc.top < editor.top <= doc.bottom + 4*unit
+            and editor.top < button.top <= editor.bottom + 5*unit)
+
+
+def _editor_hint(editor, label, hints):
+    if is_placeholder(label):
+        return label
+    box = editor.BoundingRectangle
+    for name, hint in hints:
+        rect = hint.BoundingRectangle
+        if (min(box.right, rect.right) > max(box.left, rect.left)
+                and min(box.bottom, rect.bottom) > max(box.top, rect.top)):
+            return name
+    help_text = getattr(editor, "HelpText", "")
+    if is_placeholder(help_text):
+        return help_text
+    for prop in (getattr(editor, "AriaProperties", "") or "").split(";"):
+        key, _, value = prop.partition("=")
+        if key.strip().lower() in ("placeholder", "aria-placeholder") and is_placeholder(value):
+            return value
+    return ""
+
+
 def clean_editor(window, diagnostic=None, *, page=None):
-    """Require a new-task page and the placeholder in this specific editor."""
+    """Identify one empty composer. A placeholder must never override draft text."""
+    if diagnostic is not None:
+        diagnostic.clear()
+    frame = window
     if page is None:
         ready = window.ButtonControl(Name="创作文档").Exists(0.4)
+        frame = None
     else:
         ready = any(name == "创作文档" for name, _ in page["ButtonControl"])
     if not ready:
@@ -234,30 +304,50 @@ def clean_editor(window, diagnostic=None, *, page=None):
     if page is None:
         controls = [item for item, _ in u.WalkControl(window, maxDepth=40)]
         page = {kind: [(item.Name, item) for item in controls if item.ControlTypeName == kind]
-                for kind in ("EditControl", "TextControl")}
-    hints = [item for name, item in page["TextControl"] if editor_text(name).startswith(HINT)]
-    reason = "未找到可编辑的任务输入框。"
-    for _, editor in page["EditControl"]:
-        box = editor.BoundingRectangle
-        if box.width() <= 0 or box.height() <= 0:
+                for kind in ("EditControl", "TextControl", "ButtonControl")}
+    hints = [(name, item) for name, item in page["TextControl"] if is_placeholder(name)]
+    candidates = []
+    drafts = writable = 0
+    for label, editor in page["EditControl"]:
+        if not visible(editor, frame) or not getattr(editor, "IsEnabled", True):
+            continue
+        if (re.search(r"搜索|查找|search|find", label, re.I)
+                or getattr(editor, "AriaRole", "") == "searchbox"):
             continue
         pattern = editor.GetValuePattern()
         if not pattern or pattern.IsReadOnly:
             continue
-        value = pattern.Value or ""
-        placeholder = ""
-        for hint in hints:
-            rect = hint.BoundingRectangle
-            if (min(box.right, rect.right) > max(box.left, rect.left)
-                    and min(box.bottom, rect.bottom) > max(box.top, rect.top)):
-                placeholder = hint.Name
-                break
-        if is_blank(value, placeholder):
-            return editor
-        reason = ("输入框内有草稿或其他内容。请先保存草稿，再打开空白任务页。"
-                  if editor_text(value) else "输入框中未显示新建任务提示，请确认页面已加载。")
+        writable += 1
+        value = editor_text(pattern.Value)
+        if value and not is_placeholder(value):
+            drafts += 1
+            continue
+        # Chromium can leave ValuePattern empty while TextPattern contains a draft.
+        get_text = getattr(editor, "GetTextPattern", None)
+        text_pattern = get_text() if get_text else None
+        text = editor_text(text_pattern.DocumentRange.GetText(-1)) if text_pattern else ""
+        if text and not is_placeholder(text):
+            drafts += 1
+            continue
+        if is_blank(text, value or _editor_hint(editor, label, hints)):
+            candidates.append((editor, "输入框提示"))
+        elif _composer_layout(editor.BoundingRectangle, page):
+            candidates.append((editor, "新建任务布局和空白内容"))
+    if len(candidates) == 1:
+        editor, method = candidates[0]
+        if diagnostic is not None:
+            diagnostic["method"] = method
+        return editor
     if diagnostic is not None:
-        diagnostic["reason"] = reason
+        if candidates:
+            reason = "发现多个可能的任务输入框，请关闭搜索框或多余面板。"
+        elif drafts:
+            reason = "输入框内有草稿或其他内容，请先保存草稿，再打开空白任务页。"
+        elif writable:
+            reason = "未能通过提示或模型工具栏定位任务输入框，请展开新建任务页。"
+        else:
+            reason = "未找到可见且可编辑的任务输入框。"
+        diagnostic["reason"] = f"{reason}（可编辑 {writable}，匹配 {len(candidates)}）"
     return None
 
 
@@ -271,6 +361,9 @@ if __name__ == "__main__":
         print("已识别模型选择按钮，当前未选中 Hy4.1 flash。")
     else:
         print("未能唯一识别模型选择按钮，可切换到新建任务页检查。")
-    print("已找到空白任务输入框。" if clean_editor(window, page=page) is not None
-          else "当前不是空白任务页，或页面尚未就绪。可切换至“新建任务”后再次检查。")
+    diagnostic = {}
+    if clean_editor(window, diagnostic, page=page) is not None:
+        print("已找到空白任务输入框，识别依据为" + diagnostic["method"] + "。")
+    else:
+        print(diagnostic["reason"])
     print("窗口检查结束，未点击、输入或发送任务。")

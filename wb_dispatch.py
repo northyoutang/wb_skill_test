@@ -9,7 +9,7 @@ import time
 import uiautomation as u
 
 from scheduler import CreditsExhausted, check_paid, info, quota_refusal
-from wb_window import WindowReader, clean_editor, credit_notice, is_hy, model_button, model_text
+from wb_window import WindowReader, clean_editor, credit_notice, is_hy, model_button, model_text, visible
 
 NO_FREE = re.compile(r"暂时用尽|免费(?:额度|次数)(?:已经|已)?(?:用尽|用完|耗尽|不足|超出频率限制|达到上限)|已达免费上限")
 INVISIBLE = str.maketrans("", "", "\ufeff\u200b\u2060\n\r")
@@ -46,31 +46,6 @@ def draft_value(edit, name, *, include_body):
         if text:
             value = display_text(text.DocumentRange.GetText(-1))
     return value
-
-
-def visible(control, window=None):
-    box = control.BoundingRectangle
-    if box.width() <= 0 or box.height() <= 0:
-        return False
-    if window is None:
-        return not control.IsOffscreen
-    x, y = (box.left + box.right) // 2, (box.top + box.bottom) // 2
-    frame = window.BoundingRectangle
-    if not (frame.left <= x < frame.right and frame.top <= y < frame.bottom):
-        return False
-    if not control.IsOffscreen:
-        return True
-    # A virtual display can have stale accessibility visibility information.
-    # Resolve the center to the same element or its child. Never click by
-    # screen position or accept a different window sitting over the editor.
-    hit = u.ControlFromPoint(x, y)
-    for _ in range(4):
-        if hit is None:
-            break
-        if u.ControlsAreSame(hit, control):
-            return True
-        hit = hit.GetParentControl()
-    return False
 
 
 def skill_chip(page, name, window):
@@ -247,9 +222,13 @@ class TaskUI:
         def probe():
             page = self.page()
             edit = clean_editor(self.window, diagnostic, page=page)
-            if edit is not None and model_button(page):
-                self.editor = edit
-                return page
+            if not model_button(page):
+                diagnostic["reason"] = diagnostic.get("reason", "") + "未能唯一识别模型选择按钮。"
+                return None
+            if edit is None:
+                return None
+            self.editor = edit
+            return page
         try:
             return self.wait(probe, 12, "未确认空白任务页或模型按钮。")
         except CreditsExhausted:
@@ -469,6 +448,11 @@ class TaskUI:
         return self._use_model(selected, rate, rows)
 
     def select_skill(self, name):
+        # A model change can replace the editor or restore a draft. Rebind
+        # to the current empty composer before sending any keystrokes.
+        page = self.blank_page()
+        if not is_hy(model_button(page)[0]):
+            raise RuntimeError("选择技能前模型已改变，未输入。")
         self.click(self.editor)
         self.key("/")
         self.wait(lambda: self.value().strip() == "/", 3, "技能菜单未就绪，未发送。")
