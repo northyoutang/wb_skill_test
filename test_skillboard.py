@@ -1,4 +1,6 @@
 """Offline integration tests. No real WorkBuddy account, keys or API calls."""
+from contextlib import redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
@@ -107,6 +109,84 @@ class BoardTests(unittest.TestCase):
             preflight(self.root,self.cfg,self.home)
         with self.assertRaises(ValueError):
             local_context(self.root,dict(self.cfg,SB_AGENT='不同设备'),self.home)
+
+    def launch_for_check(self,*args,online=False):
+        self.addCleanup(os.chdir,Path.cwd())
+        fake_windows={'win32event':SimpleNamespace(CreateMutex=lambda *a:object()),
+                      'win32api':SimpleNamespace(GetLastError=lambda:0)}
+        output=io.StringIO()
+        with patch.dict(os.environ,self.env), patch.dict(sys.modules,fake_windows), \
+             patch.object(launcher,'ROOT',self.root), patch.object(Path,'home',return_value=self.home), \
+             patch.object(Client,'call',side_effect=self.fake_api if online else OSError('offline')) as api, \
+             patch.object(launcher.runpy,'run_path',side_effect=SystemExit()) as runner, \
+             patch.object(sys,'argv',['launcher.py',*args]), redirect_stdout(output):
+            rc=launcher.main()
+        self.assertNotIn(self.cfg['SB_KEY'],output.getvalue())
+        return rc,output.getvalue(),api,runner
+
+    def test_json_hints_and_secret_redaction(self):
+        path=self.root/'config.json'
+        key=self.cfg['SB_KEY']
+        for source,hint in [
+            ('', '文件为空'),
+            ('{\n"SB_KEY":"'+key+'",\n}', '多余的逗号'),
+            ('{\n"SB_KEY":"'+key+'"\n"times":2}', '缺英文逗号'),
+            ('{"SB_KEY":"'+key+'，', '结束双引号'),
+            ('{"times"：2}', '半角'),
+            ('{\n<<<<<<< HEAD\n=======\n>>>>>>> main\n}', '合并冲突'),
+        ]:
+            with self.subTest(hint=hint):
+                path.write_text(source,encoding='utf-8-sig')
+                rc,msg,api,runner=self.launch_for_check()
+                self.assertEqual(rc,1)
+                self.assertRegex(msg,r'config\.json 第 \d+ 行，第 \d+ 列')
+                self.assertIn(hint,msg)
+                self.assertNotIn('JSONDecodeError',msg)
+                api.assert_not_called()
+                runner.assert_not_called()
+                self.assertEqual(path.read_text(encoding='utf-8-sig'),source)
+        path.write_bytes(b'\xff\xfe{\x00')
+        self.assertIn('UTF-8',self.launch_for_check('--check-config')[1])
+        self.assertEqual(read(self.root/'batch.json'),self.batch)
+
+    def test_invalid_start_does_not_clear_results(self):
+        files=[self.root/'run.log',self.root/'records.json',self.root/'WB700-live.csv']
+        for f in files:
+            f.write_bytes(b'previous')
+        for path,args in [(self.root/'skills.json',()),(self.meta,()),(self.root/'batch.json',('--resume',))]:
+            original=path.read_bytes()
+            path.write_text('{\n"bad":\n}',encoding='utf-8')
+            rc,msg,api,runner=self.launch_for_check(*args)
+            self.assertEqual(rc,1)
+            self.assertIn(path.name+' 第 3 行，第 1 列',msg)
+            self.assertEqual(path.read_text(encoding='utf-8'),'{\n"bad":\n}')
+            api.assert_not_called()
+            runner.assert_not_called()
+            path.write_bytes(original)
+        rc,_,api,runner=self.launch_for_check()
+        self.assertEqual(rc,1)
+        api.assert_called_once_with('ping',{})
+        runner.assert_not_called()
+        self.assertEqual(read(self.root/'batch.json'),self.batch)
+        for f in files:
+            self.assertEqual(f.read_bytes(),b'previous')
+
+    def test_offline_check_and_fresh_start_ignore_damaged_old_batch(self):
+        (self.root/'batch.json').write_bytes(b'{')
+        (self.root/'run.log').write_bytes(b'previous')
+        rc,msg,api,runner=self.launch_for_check('--check-config')
+        self.assertEqual(rc,0)
+        self.assertIn('离线检查通过',msg)
+        api.assert_not_called()
+        runner.assert_not_called()
+        self.assertEqual((self.root/'batch.json').read_bytes(),b'{')
+        self.assertEqual((self.root/'run.log').read_bytes(),b'previous')
+        rc,msg,api,runner=self.launch_for_check(online=True)
+        self.assertEqual(rc,0,msg)
+        api.assert_called_once_with('ping',{})
+        runner.assert_called_once()
+        self.assertNotEqual(read(self.root/'batch.json')['tag'],self.batch['tag'])
+        self.assertNotIn(b'previous',(self.root/'run.log').read_bytes())
 
     def test_repeated_question_and_limited_payload(self):
         jobs=self.snapshot()['remaining']

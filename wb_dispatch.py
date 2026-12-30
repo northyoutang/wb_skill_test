@@ -9,11 +9,9 @@ import time
 import uiautomation as u
 
 from scheduler import CreditsExhausted, check_paid, info, quota_refusal
-from wb_window import WindowReader, clean_editor, credit_notice
+from wb_window import WindowReader, clean_editor, credit_notice, is_hy, model_button, model_text
 
-MODEL_PREFIX = "Select model:"
-AUTO_MODES = {"快速", "均衡", "极致", "自动", "Auto"}
-NO_FREE = re.compile(r"免费(?:额度|次数)(?:已经|已)?(?:用尽|用完|耗尽|不足|超出频率限制|达到上限)|已达免费上限")
+NO_FREE = re.compile(r"暂时用尽|免费(?:额度|次数)(?:已经|已)?(?:用尽|用完|耗尽|不足|超出频率限制|达到上限)|已达免费上限")
 INVISIBLE = str.maketrans("", "", "\ufeff\u200b\u2060\n\r")
 SEND_TIMEOUT = 12
 SEND_LABEL = re.compile(
@@ -126,13 +124,19 @@ def find(page, kind, name):
     return next((obj for label, obj in page[kind] if label == name), None)
 
 
-def model_button(page):
-    return next(((label, obj) for label, obj in page["ButtonControl"]
-                 if label.startswith(MODEL_PREFIX) and label[len(MODEL_PREFIX):].strip()), None)
+RATE = re.compile(r"(\d+(?:\.\d+)?)x", re.I)
 
 
-HY_MODEL = re.compile(r"^Select model:\s*Hy4\.1[\s-]*flash(?:\s+new)?$", re.I)
-HY_RATE = re.compile(r"^Hy4\.1[\s-]*flash(?: new)?(?: 限时免费| 免费)? \d+(?:\.\d+)?x$", re.I)
+def model_rate(label, *, missing=True):
+    # True reserves for possible credits. A plain button may omit its price
+    # even when the menu already confirmed a free rate for this model.
+    text = model_text(label)
+    rates = RATE.findall(text)
+    if len(rates) > 1 or NO_FREE.search(text) or "已用尽" in text or "已用完" in text:
+        return True
+    return Decimal(rates[0]) if rates else missing
+
+
 CREDIT_BUTTON = "消耗积分使用该模型"
 # WorkBuddy 5.13.2 prepends the help tooltip to the accessible button name.
 CREDIT_HINT = "当前已达到免费频控限制，继续使用将消耗积分。频控解除后可继续免费使用。"
@@ -168,21 +172,14 @@ def panel_reset(page):
 
 
 def blocked(page):
-    return any(NO_FREE.search(label) and not obj.IsOffscreen
-               for kind in ("TextControl", "ButtonControl", "ListItemControl")
+    return any(NO_FREE.search(model_text(label)) and not obj.IsOffscreen
+               for kind in ("TextControl", "ButtonControl")
                for label, obj in page[kind])
 
 
 def options(page):
-    choices = []
-    for label, item in page["ListItemControl"]:
-        match = re.search(r"(\d+(?:\.\d+)?)x$", label)
-        if not match:
-            continue
-        rate = Decimal(match[1])
-        if rate or ("免费" in label and not NO_FREE.search(label)):
-            choices.append((rate, label, item))
-    return choices
+    return [(model_rate(label), label, item) for label, item in page["ListItemControl"]
+            if is_hy(label)]
 
 
 class TaskUI:
@@ -198,6 +195,7 @@ class TaskUI:
         self.last_sent = None
         self.quota_until = None
         self.hy_credits = config.get("hy41UseCreditsOnLimit") is True
+        self.credit_confirmed = False
 
     def page(self, trusted=False):
         self.guard()
@@ -260,14 +258,14 @@ class TaskUI:
             raise SystemExit(str(exc) + diagnostic.get("reason", "") + " 已停止，未发送本条任务。")
 
     def using_hy(self):
-        return bool(HY_MODEL.fullmatch(self.selected or ""))
+        return is_hy(self.selected)
 
     def _offer(self, page):
         button = credit_button(page)
         if button is None:
             return None
         current = model_button(page)
-        if not current or not HY_MODEL.fullmatch(current[0]):
+        if not current or not is_hy(current[0]) or not is_hy(current[1].Name):
             raise RuntimeError("不是 Hy4.1 flash 或模型不明确，未点击积分按钮。")
         if not self.hy_credits:
             raise RuntimeError("Hy4.1 flash 免费额度用完，积分续用未启用。")
@@ -341,14 +339,37 @@ class TaskUI:
         def confirmed():
             after = self.page(trusted=True)
             model = model_button(after)
-            if model and HY_MODEL.fullmatch(model[0]) and credit_button(after) is None:
+            if model and is_hy(model[0]) and credit_button(after) is None:
                 return model[0]
         self.selected = self.wait(confirmed, 5, "未确认本条积分续用，未发送。")
+        self.credit_confirmed = True
         if not draft:
             self.blank_page()
         return True  # paid reservation, not an estimated price
 
+    def _credit_ready(self, rows):
+        if not self.hy_credits:
+            raise RuntimeError("Hy4.1 flash 未确认免费，积分续用未启用，已禁止付费发送。")
+        if any(not r["done"] for r in rows):
+            return False
+        check_paid(rows, self.config["budget"])
+        return True
+
+    def _use_model(self, name, rate, rows):
+        self.free_button = None
+        self.selected = None
+        if not is_hy(name):
+            raise RuntimeError("未确认 Hy4.1 flash，未发送。")
+        if rate and not self._credit_ready(rows):
+            return None
+        self.selected = name
+        if not rate:
+            self.free_button = name
+        info("已核对模型", name, "按可能消耗积分处理" if rate else "免费")
+        return rate
+
     def choose(self, page, rows, *, draft=False):
+        self.credit_confirmed = False
         offered = credit_button(page) is not None
         reset = (panel_reset(page) if offered else None) or self.quota_until
         if reset and time.time() >= reset:
@@ -358,59 +379,70 @@ class TaskUI:
                 # A newly opened editor can briefly retain the previous turn's banner.
                 def refreshed_editor():
                     fresh = self.page(trusted=True)
-                    if model_button(fresh) and credit_button(fresh) is None and not blocked(fresh):
+                    if model_button(fresh) and credit_button(fresh) is None:
                         return fresh
                 page = self.wait(refreshed_editor, 4, "已到重置时间，旧积分面板仍未消失，未点击。")
                 if not draft:
                     page = self.blank_page()
             self.quota_until = None
-        current, button = model_button(page)
+        current_model = model_button(page)
+        if not current_model:
+            raise RuntimeError("无法唯一确认当前模型，未发送。")
+        current, button = current_model
         if credit_button(page) is not None:
             return self._enable_new_turn(page, rows, draft=draft)
-        if current == self.free_button and not blocked(page):
-            info("复用免费模型", current)
-            self.selected = current
-            return Decimal(0)
+        already_hy = is_hy(current)
+        if already_hy:
+            # 5.14.2 may keep Hy selected with a 暂时用尽 badge but expose
+            # neither a rate nor a credit button until after the first send.
+            if blocked(page) or self.quota_until:
+                return self._use_model(current, True, rows)
+            displayed = model_rate(current, missing=None)
+            if displayed is not None:
+                return self._use_model(current, displayed, rows)
+            if current == self.free_button:
+                self.selected = current
+                info("复用免费模型", current)
+                return Decimal(0)
 
-        self.free_button = None
-        self.selected = None
+        self.free_button = self.selected = None
         self.click(button)
         opened_at = time.monotonic()
 
         def menu():
             opened = self.page(trusted=True)
             choices = options(opened)
-            # Slow clients may render the paid rows slightly earlier.
-            if choices and (any(rate == 0 for rate, _, _ in choices) or time.monotonic() - opened_at >= .6):
+            if choices or (opened["ListItemControl"] and time.monotonic() - opened_at >= .6):
                 return opened, choices
-        opened, choices = self.wait(menu, 4, "未识别到模型列表，未发送。")
-        if blocked(page) or blocked(opened):
-            choices = [x for x in choices if x[0] > 0]
-        if not choices:
+        try:
+            opened, choices = self.wait(menu, 4, "未识别到模型列表，未发送。")
+        except CreditsExhausted:
+            raise
+        except RuntimeError:
+            # Some builds expose the selected model but no accessible menu rows.
+            if not already_hy or not self.hy_credits:
+                raise
             self.key("{Esc}")
-            raise RuntimeError("免费模型额度不足，未发送。")
-        # After the first credit confirmation WorkBuddy can replace the free
-        # row with "Hy4.1 flash new 0.03x" without rendering another button.
-        # Restrict the exception to the exact model and the displayed rate.
-        hy_rows = [x for x in choices if HY_RATE.fullmatch(x[1])]
-        if self.hy_credits and hy_rows and (HY_MODEL.fullmatch(current) or not any(x[0]==0 for x in choices)):
-            choices = hy_rows
-        rate, label, item = min(choices, key=lambda x: (
-            x[0], 0 if "Hy4.1 flash" in x[1] or "MiniMax-M3.1-Flash" in x[1] else 1))
-        paid_hy = bool(rate and self.hy_credits and HY_RATE.fullmatch(label))
-        if rate:
-            if not paid_hy and self.config.get("allowPaid") is not True:
-                self.key("{Esc}")
-                raise RuntimeError("没有可用的免费模型，已禁止付费发送。")
-            if any(not r["done"] for r in rows):
-                self.key("{Esc}")
-                return None
-            check_paid(rows, self.config["budget"])
-        shown = current[len(MODEL_PREFIX):].strip()
-        if shown not in AUTO_MODES and re.fullmatch(
-                re.escape(shown) + r"(?: new)?(?: 限时免费| 免费)? \d+(?:\.\d+)?x", label):
+            fresh = self.page(trusted=True)
+            selected = model_button(fresh)
+            if not selected or not is_hy(selected[0]) or options(fresh):
+                raise
+            if credit_button(fresh) is not None:
+                return self._enable_new_turn(fresh, rows, draft=draft)
+            return self._use_model(selected[0], True, rows)
+        if len(choices) != 1:
+            self.key("{Esc}")
+            raise RuntimeError("没有唯一的 Hy4.1 flash 选项，禁止付费或切换其他模型，未发送。")
+        rate, label, item = choices[0]
+        if already_hy:
             self.key("{Esc}")
         else:
+            if not item.IsEnabled:
+                self.key("{Esc}")
+                raise RuntimeError("Hy4.1 flash 选项不可用，未切换到其他模型。")
+            if rate and not self._credit_ready(rows):
+                self.key("{Esc}")
+                return None
             if item.BoundingRectangle.width() == 0:
                 item.GetScrollItemPattern().ScrollIntoView()
             if item.Name != label:
@@ -422,24 +454,19 @@ class TaskUI:
             if options(refreshed):
                 return None
             candidate = model_button(refreshed)
-            if not candidate:
-                return None
-            name = candidate[0][len(MODEL_PREFIX):].strip()
-            if name in AUTO_MODES or not (label == name or label.startswith(name + " ")):
-                return None
-            if not rate and blocked(refreshed):
-                return None
-            return candidate[0]
-        self.selected = self.wait(chosen, 4, "无法确认已选模型，未发送。")
-        if paid_hy and not self.using_hy():
-            raise RuntimeError("积分模型未确认是 Hy4.1 flash，未发送。")
-        if not rate:
-            self.free_button = self.selected
-        info("已核对模型", label)
-        # Opening the menu may have replaced the edit control.
+            if candidate and is_hy(candidate[0]):
+                return refreshed, candidate[0]
+        fresh, selected = self.wait(chosen, 4, "无法确认已选 Hy4.1 flash，未发送。")
         if not draft:
-            self.blank_page()
-        return rate
+            fresh = self.blank_page()
+            selected = model_button(fresh)[0]
+        if credit_button(fresh) is not None:
+            return self._enable_new_turn(fresh, rows, draft=draft)
+        if blocked(fresh) or (already_hy and blocked(opened)):
+            rate = True
+        else:
+            rate = model_rate(selected, missing=rate)
+        return self._use_model(selected, rate, rows)
 
     def select_skill(self, name):
         self.click(self.editor)
@@ -533,17 +560,18 @@ class TaskUI:
                 if offset:
                     time.sleep(.04)
                 self.type_text(job["prompt"][offset:offset+48])
-            if self.hy_credits and rate is not True and self.using_hy():
+            if self.hy_credits and not self.credit_confirmed and self.using_hy():
                 draft = self.page()
+                model = model_button(draft)
                 if credit_button(draft) is not None:
-                    if any(not r["done"] for r in rows):
-                        raise RuntimeError("积分面板延迟出现，仍有未结算任务，保留草稿并暂停。")
                     def confirmed_draft():
                         fresh = self.page()
                         return fresh if self._same_draft(fresh, job) else None
                     fresh = self.wait(confirmed_draft, SEND_TIMEOUT, "积分续用前无法核对问题和技能，未发送。")
                     if credit_button(fresh) is not None:
                         rate = self._enable_new_turn(fresh, rows, draft=True)
+                elif not rate and model and (blocked(draft) or model_rate(model[0], missing=False)):
+                    rate = self._use_model(model[0], True, rows)
             info(job["id"], f"新建 {ready-start:.2f}s 模型 {chosen-ready:.2f}s 技能和输入 {time.monotonic()-chosen:.2f}s")
         return rate
 
@@ -556,12 +584,13 @@ class TaskUI:
             if not current:
                 status = "模型按钮尚未出现"
                 return None
-            if current[0] != self.selected:
+            if not self.using_hy() or not is_hy(current[0]):
                 raise RuntimeError("模型在编辑期间发生变化，保留草稿，未发送。")
-            if credit_button(page) is not None:
-                raise RuntimeError("积分面板在编辑期间出现，未确认价格，保留草稿，未发送。")
-            if self.free_button and blocked(page):
-                raise RuntimeError("免费额度不足，保留草稿，未发送。")
+            if credit_button(page) is not None or (self.free_button and
+                    (blocked(page) or model_rate(current[0], missing=False))):
+                if self.hy_credits and not self.credit_confirmed:
+                    return recheck
+                raise RuntimeError("免费额度或积分确认状态发生变化，保留草稿，未发送。")
             chip = skill_chip(page, job["name"], self.window)
             edit, text_state = self._match_editor(page, job["name"], job["prompt"])
             button, button_state = send_button(page, self.window)
@@ -573,17 +602,23 @@ class TaskUI:
             actual = draft_value(edit, job["name"], include_body=True)
             if (prompt_body(actual, job["name"]) != display_text(job["prompt"])
                     or display_text(chip.Name).strip() != job["name"] or not visible(chip, self.window)
-                    or current[1].Name != self.selected
+                    or current[1].Name != current[0]
                     or not send_label(button.Name, button) or not visible(button, self.window) or not button.IsEnabled):
                 status = "点击前控件状态改变，重新核对"
                 return None
             if button.IsOffscreen:
                 info(job["id"], "已通过窗口范围和控件命中复核发送按钮")
             return button
+        recheck = object()
         button = self.wait(ready, SEND_TIMEOUT, lambda:
             f"{job['id']} 发送前检查超时（{SEND_TIMEOUT}秒），{status}。已保留草稿，未发送。")
+        if button is recheck:
+            self.free_button = None
+            info(job["id"], "Hy4.1 flash 额度状态改变，保留草稿重新核对，尚未发送")
+            return False
         # No retry is allowed after this point, even if the click raises.
         reserve()
         button.Click(simulateMove=False, waitTime=.06)
         self.last_sent = (job["id"], job["attempt"])
         info(job["id"], "submitted")
+        return True

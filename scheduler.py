@@ -295,8 +295,13 @@ def dispatch(scheduler, limit, refresh, guard, online, prepare, send, snapshot, 
                         if next_action != "send" or job not in latest["remaining"]:
                             raise RuntimeError("Queue changed, inspect draft " + job["id"])
                     hy = scheduler.hy_credits and credit_ui is not None and credit_ui.using_hy()
-                    send(job, lambda: scheduler.reserve(job, bool(rate), hy=hy))
-                    limit -= 1
+                    sent = send(job, lambda: scheduler.reserve(job, bool(rate), hy=hy))
+                    if sent is False:
+                        # A new quota badge appeared before reservation. Recheck
+                        # the draft only after existing turns have settled.
+                        scheduler.drain = bool(scheduler.active)
+                    else:
+                        limit -= 1
         guard()
         # Wait only for the initial log before filling the next slot. When
         # the pool is full, check for a completed task at a lower frequency.

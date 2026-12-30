@@ -17,7 +17,8 @@ if(!Number.isSafeInteger(concurrency)||concurrency<1)throw Error('concurrency mu
 function plan(){
  const skills=loadSkills()
  const keys=skills.map(s=>s.id)
- const existing=!test&&fs.existsSync(batchFile)
+ // A new batch is checked before reset, independently of any old progress.
+ const existing=!test&&!(preview&&process.argv.includes('--fresh'))&&fs.existsSync(batchFile)
  const batch=existing ? JSON.parse(fs.readFileSync(batchFile)) :
    {tag:test||preview?'':require('crypto').randomBytes(4).toString('hex'),start:Date.now()-60000}
  // Old versions assigned A..G by position. Keep those IDs even after a reorder

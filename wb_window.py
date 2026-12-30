@@ -96,6 +96,30 @@ def editor_text(value):
     return " ".join((value or "").translate(_INVISIBLE).split())
 
 
+# Chromium may combine status badges with the accessible model name.
+# Keep the model match exact, including when a legacy price is absent.
+MODEL_PREFIX = re.compile(r"^\s*(?:Select\s+model|选择模型)\s*[:：]\s*\S", re.I)
+HY_MODEL = re.compile(
+    r"(?:(?:Selectmodel|选择模型)[:：])?Hy4\.1-?flash"
+    r"(?:new|限时免费|免费|(?:免费(?:额度|次数))?(?:暂时用尽|已用尽|已用完)|\d+(?:\.\d+)?x)*", re.I)
+
+
+def model_text(label):
+    return re.sub(r"[\s()（）【】\[\]]", "", editor_text(label))
+
+
+def is_hy(label):
+    return bool(HY_MODEL.fullmatch(model_text(label)))
+
+
+def model_button(page):
+    buttons = page["ButtonControl"]
+    candidates = [(name, obj) for name, obj in buttons if MODEL_PREFIX.match(name)]
+    if not candidates:
+        candidates = [(name, obj) for name, obj in buttons if is_hy(name)]
+    return candidates[0] if len(candidates) == 1 else None
+
+
 def is_blank(value, placeholder):
     text = editor_text(value)
     prompt = editor_text(placeholder)
@@ -239,8 +263,14 @@ def clean_editor(window, diagnostic=None, *, page=None):
 
 if __name__ == "__main__":
     window = wait_for_window(10, check_only=True)
-    print("当前页面可见模型选择按钮" if window.ButtonControl(
-        RegexName="^Select model:").Exists(0.8) else "当前页面未显示模型选择按钮，可切换到新建任务页检查。")
-    print("已找到空白任务输入框。" if clean_editor(window) is not None
+    page = WindowReader(window).read()
+    selected = model_button(page)
+    if selected and is_hy(selected[0]):
+        print("当前模型已确认是 Hy4.1 flash。")
+    elif selected:
+        print("已识别模型选择按钮，当前未选中 Hy4.1 flash。")
+    else:
+        print("未能唯一识别模型选择按钮，可切换到新建任务页检查。")
+    print("已找到空白任务输入框。" if clean_editor(window, page=page) is not None
           else "当前不是空白任务页，或页面尚未就绪。可切换至“新建任务”后再次检查。")
     print("窗口检查结束，未点击、输入或发送任务。")

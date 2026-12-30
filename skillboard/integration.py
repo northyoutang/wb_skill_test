@@ -4,11 +4,8 @@ import os
 from pathlib import Path
 
 from .evidence import check, inspect_row, validate_install, sha
+from .jsonio import read
 from .reporter import Client, identity
-
-
-def read(path):
-    return json.loads(path.read_text(encoding='utf-8-sig'))
 
 
 def write(path, value):
@@ -18,7 +15,12 @@ def write(path, value):
 
 
 def catalog():
-    return {s['key']:s for s in read(Path(__file__).with_name('catalog.json'))}
+    entries=read(Path(__file__).with_name('catalog.json'))
+    if not isinstance(entries,list) or not all(isinstance(s,dict) and
+            all(isinstance(s.get(k),str) and s[k] for k in ('key','name','version','skillId','author'))
+            for s in entries):
+        raise ValueError('skillboard/catalog.json 的技能映射不完整，请检查工程文件。')
+    return {s['key']:s for s in entries}
 
 
 def validate_skills(root,home):

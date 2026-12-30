@@ -11,7 +11,7 @@ import time
 import traceback
 import uuid
 
-from skillboard.integration import read, write, preflight, machine, Monitor
+from skillboard.integration import read, write, preflight, machine, Monitor, validate_skills
 from skillboard.auto import finalize
 from board import scan, snapshot_of
 from skillboard.reporter import identity, Rejected
@@ -78,17 +78,21 @@ def close_batch(root, config, batch, reason, skills):
 
 
 def main():
-    import win32event,win32api
     os.chdir(ROOT)
-    lock=win32event.CreateMutex(None,False,r'Local\WB700Runner')
-    if win32api.GetLastError()==183:
-        print("已有任务正在运行，未清空任何文件。请先停止旧进程。")
-        return 1
+    check_only='--check-config' in sys.argv
+    if not check_only:
+        import win32event,win32api
+        lock=win32event.CreateMutex(None,False,r'Local\WB700Runner')
+        if win32api.GetLastError()==183:
+            print("已有任务正在运行，未清空任何文件。请先停止旧进程。")
+            return 1
     finish_only='--finish' in sys.argv
     resume='--resume' in sys.argv or finish_only
     try:
         config=read(ROOT/'config.json')
-        if '--enable-hy41' in sys.argv:
+        if not isinstance(config,dict):
+            raise ValueError('config.json 最外层必须是 JSON 对象 { ... }。')
+        if not check_only and '--enable-hy41' in sys.argv:
             path=ROOT/'config.json'
             if path.is_symlink() or path.stat().st_nlink!=1:
                 raise ValueError('配置文件不是独立的本机文件。')
@@ -100,33 +104,56 @@ def main():
             raise ValueError('config.json 中的 times 必须是 1 到 1000 之间的整数')
         if type(config.get('hy41UseCreditsOnLimit', False)) is not bool:
             raise ValueError('hy41UseCreditsOnLimit 只能是 true 或 false')
-        if config.get('hy41UseCreditsOnLimit') and not finish_only:
+        if not finish_only and (type(config.get('budget')) is not int or not 1 <= config['budget'] <= 2000):
+            raise ValueError('config.json 中的 budget 必须是 1 到 2000 之间的整数')
+        if type(config.get('concurrency',1)) is not int or config.get('concurrency',1)<1:
+            raise ValueError('config.json 中的 concurrency 必须是正整数')
+        if config.get('hy41UseCreditsOnLimit') and not finish_only and not check_only:
             print('已启用 Hy4.1 flash 限额后逐条消耗积分，批次预算',config['budget'],'，预留 100 积分。')
         auth=identity(config,optional=True)
+        use_board=bool(auth)
         if resume:
             if not (ROOT/'batch.json').is_file():
                 raise ValueError('没有旧批次，请运行 start.bat')
             batch=read(ROOT/'batch.json')
+            if not isinstance(batch,dict) or not batch.get('tag'):
+                raise ValueError('batch.json 缺少有效的批次编号，请核对本机进度。')
             board=batch.get('board')
             if board and (not auth or board['agent']!=auth[0] or board['machine']!=machine(Path.home())):
                 raise ValueError('此批次与当前设备身份不同。不要切换身份续跑。')
-        else:
-            batch=reset(ROOT,auth[0] if auth else None)
-            print('已清空本工程上轮结果和日志，创建新批次 '+batch['tag']+'。')
-        if subprocess.run(['node','WB700.cjs','--check-skills']).returncode:
-            return 1
+            use_board=bool(board)
+        # Parse here first so syntax errors include a location without printing input.
         skills=read(ROOT/'skills.json')
+        preview=['node','WB700.cjs','--check-skills']
+        if not resume:
+            preview.append('--fresh')
+        if subprocess.run(preview,cwd=ROOT).returncode:
+            return 1
+        if check_only:
+            if use_board:
+                if config.get('allowPaid') is not False:
+                    raise ValueError('使用 SkillBoard 时请设置 allowPaid 为 false')
+                validate_skills(ROOT,Path.home())
+            print('配置离线检查通过。未联网、未清空记录、未发送任务。')
+            return 0
         if finish_only:
-            if not batch.get('board'):
+            if not use_board:
                 raise ValueError('本批次仅限本地测试，不可填报。')
             print('只核对当前批次。达到条件时提交有效证据，不创建 WorkBuddy 任务。')
-        elif batch.get('board'):
+        elif use_board:
             preflight(ROOT,config,Path.home())
         else:
             print('此批次仅用于本地测试，无 SkillBoard 填报。')
+        if not resume:
+            if read(ROOT/'config.json')!=config or read(ROOT/'skills.json')!=skills:
+                raise ValueError('检查期间配置已改变，未清空旧批次，请重新启动。')
+            batch=reset(ROOT,auth[0] if auth else None)
+            print('已清空本工程上轮结果和日志，创建新批次 '+batch['tag']+'。')
     except (ValueError,OSError,Rejected,sqlite3.Error,KeyError,TypeError) as exc:
         if type(exc) in (ValueError,Rejected):
-            print('未启动：'+str(exc))
+            print(('检查失败，' if check_only else '未启动，')+str(exc))
+        elif isinstance(exc,FileNotFoundError) and not exc.filename:
+            print('未找到 node 命令，请检查 Node.js 是否已安装并加入 PATH。')
         else:
             print('未启动，请检查配置格式、网络、日志目录或关闭占用报表的程序。',type(exc).__name__)
         return 1

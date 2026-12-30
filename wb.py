@@ -31,7 +31,7 @@ u.SetGlobalSearchTimeout(1)
 w = wait_for_window()
 h = w.NativeWindowHandle
 monitor = Monitor(Path.cwd(), config) if read(Path("batch.json")).get("board") else None
-info("窗口就绪，首次核对免费模型，后续任务复用。", h)
+info("窗口就绪，核对 Hy4.1 flash 模型及额度状态。", h)
 
 
 def check_stop():

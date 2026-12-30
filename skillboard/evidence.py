@@ -3,6 +3,8 @@ import json, hashlib, re, math
 from pathlib import Path
 from datetime import datetime,timezone
 
+from .jsonio import read
+
 ROOT=Path(__file__).resolve().parents[1]
 def check(ok,reason):
     if not ok: raise ValueError(reason)
@@ -109,7 +111,8 @@ def validate_install(skill, home):
     check((directory/'SKILL.md').is_file(), '本机未安装目标技能')
     meta = directory/'_skillhub_meta.json'
     check(meta.is_file(), '缺少技能版本元数据')
-    installed = json.loads(meta.read_text(encoding='utf-8-sig'))
+    installed = read(meta)
+    check(isinstance(installed,dict), '_skillhub_meta.json 须为 JSON 对象，请检查技能安装')
     for field in ('name', 'version', 'skillId'):
         check(installed.get(field) == skill[field], '本机技能与平台目录不一致，检查 '+field)
 

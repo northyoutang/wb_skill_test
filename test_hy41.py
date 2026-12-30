@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 from scheduler import Scheduler, check_paid, dispatch
 from test_dispatch import FakeBuddy, item
-from wb_dispatch import TaskUI, CREDIT_BUTTON, CREDIT_HINT, credit_button
+from wb_dispatch import TaskUI, CREDIT_BUTTON, CREDIT_HINT, credit_button, is_hy, model_button
 
 
 class LimitBuddy(FakeBuddy):
@@ -66,6 +66,104 @@ class CreditTests(unittest.TestCase):
 
     def scheduler(self):
         return Scheduler(self.cfg, "batch", self.path)
+
+    def test_5142_badge_keeps_selected_model_without_menu_or_price(self):
+        self.buddy.offer = self.buddy.interrupted = False
+        for name in ("Hy4.1 flash 暂时用尽", "HY4.1-Flash暂时用尽",
+                     "Hy4.1 flash\nnew （暂时用尽）", "Hy4.1 flash 暂时用尽 0.00x"):
+            with self.subTest(name=name):
+                self.buddy.model = name
+                self.assertIs(self.ui.prepare(self.job, []), True)
+                self.assertTrue(self.ui.using_hy())
+                self.assertIsNone(self.ui.free_button)
+                self.buddy.model = "Hy4.1 flash"  # only the badge went away
+                reserve = Mock()
+                self.ui.send(self.job, reserve)
+                reserve.assert_called_once()
+        self.assertEqual((self.buddy.menus,self.buddy.sent,self.buddy.auto,self.buddy.credits),(0,4,0,0))
+        self.assertFalse(self.ui.prepare(self.job, []))
+        self.assertEqual(self.buddy.menus,1)
+
+    def test_5142_separate_badge_and_credit_guards(self):
+        self.buddy.offer = self.buddy.interrupted = False
+        page = self.buddy.read()
+        page["TextControl"].append(("暂时用尽",item("暂时用尽")))
+        self.assertIs(self.ui.choose(page, []), True)
+        self.assertIsNone(self.ui.choose(page, [dict(done=False)]))
+        with self.assertRaisesRegex(RuntimeError, "budget"):
+            self.ui.choose(page, [dict(done=True,credits=1900)])
+        self.ui.hy_credits = False
+        with self.assertRaisesRegex(RuntimeError, "未启用"):
+            self.ui.choose(page, [])
+        self.assertEqual((self.buddy.menus,self.buddy.sent,self.buddy.credits),(0,0,0))
+
+    def test_5142_exact_button_and_menu_labels(self):
+        for label in ("Hy4.1 flash暂时用尽","选择模型：Hy4.1 flash 暂时用尽",
+                      "Select model: Hy4.1\u00a0flash new 限时免费 0.00x 暂时用尽"):
+            self.assertTrue(is_hy(label))
+            page = {"ButtonControl":[(label,item(label))]}
+            self.assertEqual(model_button(page)[0],label)
+        for label in ("Hy4.1 flash Pro 暂时用尽","Hy4.1 flash-lite","Hy4.10 flash",
+                      "Auto Hy4.1 flash","Hy4.1 flash 切换 Auto","Hy4.1 flash2"):
+            self.assertFalse(is_hy(label))
+        self.buddy.offer = self.buddy.interrupted = False
+        self.buddy.model = "Auto"
+        self.buddy.label = "Hy4.1 flash new 暂时用尽"
+        self.assertIs(self.ui.prepare(self.job, []), True)
+        self.assertEqual(self.buddy.selected,1)
+        self.buddy.model = "Hy4.1 flash Pro 暂时用尽"
+        with self.assertRaisesRegex(RuntimeError, "模型"):
+            self.ui.send(self.job,self.fail)
+        self.assertEqual(self.buddy.sent,0)
+
+    def test_5142_unpriced_hy_only_and_no_fallback_to_other_free_model(self):
+        self.buddy.offer = self.buddy.interrupted = False
+        self.buddy.model = "Auto"
+        self.buddy.label = "Hy4.1 flash"
+        self.assertTrue(self.ui.prepare(self.job, []))
+        self.ui.send(self.job, lambda:None)
+        self.buddy.model = "Auto"
+        self.buddy.label = "MiniMax-M3.1-Flash 限时免费 0.00x"
+        with self.assertRaisesRegex(RuntimeError, "Hy4.1 flash"):
+            self.ui.prepare(self.job, [])
+        self.assertEqual(self.buddy.sent,1)
+        self.assertEqual(self.buddy.model,"Auto")
+
+    def test_5142_late_credit_offer_on_badged_draft(self):
+        self.buddy.offer = self.buddy.interrupted = False
+        self.buddy.model = "Hy4.1 flash 暂时用尽"
+        def type_and_offer(text):
+            self.buddy.type(text)
+            if self.buddy.text.endswith(self.job["prompt"]):
+                self.buddy.offer = True
+        self.ui.type_text = type_and_offer
+        self.assertTrue(self.ui.prepare(self.job, []))
+        self.ui.send(self.job, lambda:None)
+        self.assertEqual((self.buddy.sent,self.buddy.credits,self.buddy.auto),(1,1,0))
+
+    def test_5142_late_badge_rechecks_before_only_reservation(self):
+        self.buddy.offer = self.buddy.interrupted = False
+        scheduler = self.scheduler()
+        snap = dict(tag="batch",records=[],remaining=[self.job])
+        completed = dict(self.failed,done=True,error="",quotaToken=None,
+                         answer="ok",count=1,credits=1)
+        def send(job,reserve):
+            self.buddy.model = "Hy4.1 flash 暂时用尽"
+            return self.ui.send(job,reserve)
+        with patch("scheduler.time.sleep"), patch.object(scheduler,"reserve",wraps=scheduler.reserve) as record:
+            refresh = Mock(side_effect=[snap,dict(tag="batch",records=[completed],remaining=[])])
+            self.assertEqual(dispatch(scheduler,1,refresh,lambda:None,lambda:True,
+                                      self.ui.prepare,send,snap,self.ui),"finished")
+            record.assert_called_once_with(self.job,True,hy=True)
+        self.assertEqual((self.buddy.sent,self.buddy.menus),(1,1))
+        self.assertFalse(scheduler.active)
+
+    def test_5142_interrupted_task_can_still_click_credit_once(self):
+        self.buddy.model = "Hy4.1 flash 暂时用尽"
+        reserve = Mock()
+        self.assertTrue(self.ui.continue_quota(self.retry,self.failed,[self.failed],reserve))
+        reserve.assert_called_once()
+        self.assertEqual((self.buddy.credits,self.buddy.sent,self.buddy.auto),(1,0,0))
 
     def test_live_label_and_one_click_for_each_new_turn_then_reset(self):
         self.buddy.interrupted = False
