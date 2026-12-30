@@ -48,6 +48,9 @@ class Client:
                 k TEXT PRIMARY KEY, agent TEXT NOT NULL, ident TEXT NOT NULL, attempt INTEGER NOT NULL,
                 case_key TEXT UNIQUE NOT NULL, receipt TEXT UNIQUE NOT NULL, call_id TEXT UNIQUE NOT NULL,
                 payload TEXT NOT NULL, confirmed INTEGER DEFAULT 0, UNIQUE(ident,attempt));
+            CREATE TABLE IF NOT EXISTS report_acks(
+                k TEXT PRIMARY KEY, duplicate INTEGER NOT NULL CHECK(duplicate IN (0,1)),
+                confirmed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
         """)
 
     def call(self,op,data):
@@ -60,9 +63,8 @@ class Client:
                 result=json.load(response)
                 if not isinstance(result,dict) or result.get("ok") is False or result.get("error"):
                     raise OSError("无有效回执")
-                if op=="report" and (result.get("id")!=data["id"] or
-                                     ("n" in result and result["n"]!=data.get("n"))):
-                    raise OSError("无有效上报回执")
+                if op=="report":
+                    self.validate_ack(data,result)
                 return result
         except HTTPError as exc:
             if exc.code>=500 or exc.code in (408,429):
@@ -70,6 +72,13 @@ class Client:
             raise Rejected("HTTP "+str(exc.code)) from None
         except (URLError,ValueError,UnicodeError):
             raise OSError("连接或响应异常") from None
+
+    @staticmethod
+    def validate_ack(data,result):
+        if (not isinstance(result,dict) or result.get("id")!=data["id"] or
+                type(result.get("duplicate")) is not bool or
+                ("n" in result and (type(result["n"]) is not int or result["n"]!=data.get("n")))):
+            raise OSError("无有效上报回执")
 
     def ping(self):
         if self.call("ping",{}).get("agent")!=self.agent:
@@ -83,17 +92,29 @@ class Client:
                                (self.agent,)).fetchone()
         return dict(prepared=counts[0],confirmed=counts[1],pending=pending,errors=errors)
 
-    def duplicate(self,case,ev):
-        return self.db.execute("SELECT ident FROM evidence_reports WHERE case_key=? OR receipt=? OR call_id=?",
-                               (case,ev["receiptId"],ev["callId"])).fetchone()
+    def duplicate(self,case,ev,ident,n):
+        return self.db.execute("""SELECT ident FROM evidence_reports
+                                  WHERE case_key=? OR receipt=? OR call_id=? OR (ident=? AND attempt=?)""",
+                               (case,ev["receiptId"],ev["callId"],ident,n)).fetchone()
+
+    def acknowledgement(self,ident,n):
+        ack=self.db.execute("""SELECT a.duplicate,a.confirmed_at FROM report_acks a
+            JOIN evidence_reports r ON r.k=a.k WHERE r.agent=? AND r.ident=? AND r.attempt=?""",
+            (self.agent,ident,n)).fetchone()
+        if ack:
+            return dict(duplicate=bool(ack[0]),confirmedAtUTC=ack[1])
 
     def delivery_state(self,ident,n,case,ev):
-        row=self.db.execute("""SELECT r.confirmed,q.k FROM evidence_reports r
+        # Older databases indexed the question text. Keep their confirmed
+        # deliveries and manual drafts attached to the original ID and receipt.
+        row=self.db.execute("""SELECT r.confirmed,q.k,r.case_key,r.payload FROM evidence_reports r
                                LEFT JOIN queue q ON r.k=q.k
-                               WHERE r.agent=? AND r.ident=? AND r.attempt=? AND r.case_key=?
+                               WHERE r.agent=? AND r.ident=? AND r.attempt=?
                                AND r.receipt=? AND r.call_id=?""",
-                            (self.agent,ident,n,case,ev['receiptId'],ev['callId'])).fetchone()
+                            (self.agent,ident,n,ev['receiptId'],ev['callId'])).fetchone()
         if row:
+            if row[2]!=case and json.dumps(ev,separators=(',',':'),ensure_ascii=False) not in json.loads(row[3])['note']:
+                raise ValueError("旧报告证据与当前会话不一致")
             return '已提交' if row[0] else ('待补报' if row[1] else '已保存')
 
     def _insert(self,payload,case,ev,enqueue):
@@ -113,7 +134,7 @@ class Client:
             with self.db:
                 self._insert(payload,case,ev,False)
         except sqlite3.IntegrityError:
-            raise ValueError("此问题、编号或回执已生成过报告，请从本机记录中查找") from None
+            raise ValueError("此会话、编号或回执已生成过报告，请从本机记录中查找") from None
 
     def enqueue_batch(self,reports):
         # Commit the entire group before the first network operation.
@@ -143,7 +164,7 @@ class Client:
         if retry:
             with self.db:
                 self.db.execute("UPDATE queue SET err=null")
-        sent=0
+        sent=duplicates=0
         keys=only_keys if only_keys is not None else [
             r[0] for r in self.db.execute("SELECT k FROM queue ORDER BY rowid")]
         for k in keys:
@@ -161,14 +182,18 @@ class Client:
                 if owner and owner[0]!=self.agent:
                     raise Rejected("待报记录不属于本机身份")
                 try:
-                    self.call("report",json.loads(raw))
+                    payload=json.loads(raw)
+                    ack=self.call("report",payload)
+                    self.validate_ack(payload,ack)
                 except Rejected as exc:
                     self.db.execute("UPDATE queue SET err=? WHERE k=?",(str(exc),k))
                     break
                 except OSError:
                     break
                 self.db.execute("UPDATE evidence_reports SET confirmed=1 WHERE k=? AND payload=?",(k,raw))
+                self.db.execute("INSERT OR IGNORE INTO report_acks(k,duplicate) VALUES(?,?)",(k,int(ack['duplicate'])))
                 self.db.execute("DELETE FROM queue WHERE k=?",(k,))
                 sent+=1
-        return dict(sent=sent,**self.status())
+                duplicates+=int(ack['duplicate'])
+        return dict(sent=sent,added=sent-duplicates,duplicates=duplicates,**self.status())
 

@@ -106,23 +106,20 @@ class Monitor:
                 item.update(status='免费限额中断',reason='未产生有效调用，等待续用或重试')
             elif row.get('error'):
                 item.update(status='调用失败',reason=str(row['error'])[:60])
-            elif (not row.get('imported') and (row.get('credits') or 0)>0 and row.get('count')
-                  and row.get('answer') and row.get('input')==self.jobs.get(rid,{}).get('prompt')):
-                item.update(status='仅本地',reason='已取得技能回执与回复，消耗积分，不作为免费证据提交',
-                            credits=row['credits'],model=row.get('model'),hint=row.get('result',''))
             else:
                 try:
                     data,ev,case=review_data(self.root,self.config,self.home,row,self.jobs.get(rid),self.book)
                     state=self.client.delivery_state(data['id'],data['n'],case,ev)
+                    item.update(evidence=ev,seconds=data['seconds'],credits=data['credits'],model=data['model'])
                     if state:
-                        item.update(status=state,evidence=ev)
-                    elif ev['receiptId'] in self.receipts or ev['callId'] in self.calls:
-                        item.update(status='待核验',reason='调用或回执重复')
-                    elif case in self.cases or self.client.duplicate(case,ev):
-                        item.update(status='重复测试',reason='同一技能和题目仅可作为一个独立用例')
+                        item.update(status=state)
+                        if state=='已提交':
+                            item['ack']=self.client.acknowledgement(data['id'],data['n'])
+                    elif (ev['receiptId'] in self.receipts or ev['callId'] in self.calls or
+                          case in self.cases or self.client.duplicate(case,ev,data['id'],data['n'])):
+                        item.update(status='待核验',reason='会话、编号、调用或回执已使用')
                     else:
-                        item.update(status='待验收',hint=row.get('result',''),evidence=ev,
-                                    seconds=data['seconds'],credits=data.get('credits'),model=data.get('model'))
+                        item.update(status='待验收',hint=row.get('result',''))
                     self.cases.add(case)
                     self.receipts.add(ev['receiptId'])
                     self.calls.add(ev['callId'])
@@ -130,8 +127,7 @@ class Monitor:
                     item.update(status='待核验',reason=str(exc) if type(exc)==ValueError else '原始日志或元数据无法核验')
             self.entries[ref]=item
             changed=True
-            if item['status']!='重复测试':
-                print('SkillBoard',rid,item['status'],item.get('reason',''),flush=True)
+            print('SkillBoard',rid,item['status'],item.get('reason',''),flush=True)
         if changed:
             write(self.path,list(self.entries.values()))
         return list(self.entries.values())

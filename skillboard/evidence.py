@@ -18,13 +18,52 @@ def find_log(folder,ident,specified):
     found=[f for f in candidates if ident.encode() in f.read_bytes()]
     check(len(found)==1,'最近日志里无法唯一定位编号，请核对后用 --log 指定原始日志')
     return found[0]
+def task_events(events,users):
+    """Allow only the client's fixed continuation following an unbilled quota refusal."""
+    check(len(users) in (1,2),'需要独立的单条用户任务')
+    first=users[0]
+    later=events[events.index(first)+1:]
+    terminals=[e for e in later if e.get('type')=='acp-terminal-state']
+    if len(terminals)==1 and len(users)==1:
+        return later
+    check(len(terminals)==2,'终态数量异常')
+    refusal=terminals[0]
+    check(refusal.get('stopReason')=='error' and
+          (refusal.get('error') or {}).get('code')=='usage_limit_exceeded' and
+          refusal.get('sessionId') in (None,first.get('sessionId')),'非免费限额中断')
+    cut=later.index(refusal)
+    check(first['timestamp']<=refusal['timestamp'],'免费限额终态时间不符')
+    if len(users)==2:
+        resume=users[1]
+        check(resume.get('sessionId')==first.get('sessionId') and
+              refusal['timestamp']<=resume['timestamp'] and
+              cut<later.index(resume)<later.index(terminals[-1]),'续用会话或顺序不符')
+        parts=[c['text'].strip() for c in resume['content']]
+        if len(parts)==2 and re.fullmatch(
+                r'<system-reminder data-role="additional-data">\s*<current_time>[^<]+</current_time>\s*</system-reminder>',
+                parts[0]):
+            parts=parts[1:]
+        check(len(parts)==1,'不能在续用时追加问题')
+        wrapped=re.fullmatch(r'<user_query>([^<>]+)</user_query>',parts[0])
+        check(re.fullmatch(r'请继续(?:完成未完成的任务|执行任务)[。.]?',wrapped[1] if wrapped else parts[0]),
+              '仅允许客户端原任务续用，不能追加新问题')
+        cut=later.index(resume)
+    for event in later[:cut+1]:
+        credit=((event.get('providerData') or {}).get('rawUsage') or {}).get('credit')
+        check(event.get('type') not in ('function_call','function_call_result') and
+              not (event.get('role')=='assistant' and event.get('status')=='completed') and
+              credit in (None,0),'限额前已有调用、回复或扣费')
+    check(all(e['timestamp']>=later[cut]['timestamp'] for e in later[cut+1:]
+              if e.get('type') in ('function_call','acp-terminal-state')),'续用事件时间次序异常')
+    return later[cut+1:]
+
+
 def extract(events,ident,skill):
     users=[e for e in events if e.get('role')=='user']
-    check(len(users)==1,'需要独立的单条用户任务')
+    later=task_events(events,users)
     user=users[0];session=user.get('sessionId')
     q=re.findall(r'<user_query>(.*?)</user_query>',message(user),re.S)
     check(session and len(q)==1 and q[0].count('【'+ident+'】')==1,'会话或用户输入中的编号不符')
-    later=events[events.index(user)+1:]
     terminal=[e for e in later if e.get('type')=='acp-terminal-state']
     check(len(terminal)==1 and terminal[0].get('stopReason')=='end_turn','没有正常完成的终态')
     end=terminal[0];later=later[:later.index(end)]
@@ -57,8 +96,10 @@ def extract(events,ident,skill):
     bills=[e.get('providerData') or {} for e in events]
     bills=[x for x in bills if (x.get('rawUsage') or {}).get('credit') is not None]
     if bills:
-        data['credits']=round(sum(float(x['rawUsage']['credit']) for x in bills),6)
-        check(math.isfinite(data['credits']) and data['credits']>=0,'计费信息异常')
+        charges=[float(x['rawUsage']['credit']) for x in bills]
+        check(all(math.isfinite(v) and v>=0 for v in charges),'计费信息异常')
+        data['credits']=round(math.fsum(charges),6)
+        check(data['credits']<=1e9,'计费信息超限')
         if bills[0].get('model'):data['model']=bills[0]['model']
     return data,evidence
 
@@ -94,13 +135,17 @@ def inspect_row(row, job, catalog, home, log=None):
                and e.get('sessionId')==ev['session'] and e.get('status')=='completed' and message(e).strip())
     joined='\n'.join(c.get('text','') for c in final['content'] if isinstance(c,dict))
     check(sha(message(final))==ev['outputHash'] and joined==row['answer'],'原始回复与记录不一致')
-    check(data.get('credits')==0 and data.get('model'), '模型或免费额度依据不足，留在本地')
-    check('free' in data['model'].lower() or row.get('freeSelected') is True, '模型未标明免费')
+    check(data.get('credits') is not None and row.get('credits') is not None and
+          math.isclose(data['credits'],float(row['credits']),rel_tol=0,abs_tol=0.000001),
+          '计费回执缺失或与记录不符')
+    check(data.get('model') and data['model']==row.get('model') and len(data['model'])<=60,
+          '实际模型缺失或与记录不符')
+    check(0<data['seconds']<=1e9,'实际耗时不合规')
     n=row['attempt']
     check(type(n)==int and 1<=n<=100000, '尝试序号异常')
     data.update(n=n)
-    question=job['prompt'].split('】',2)[-1].partition(' ')[2]
-    case=sha(skill['skillId']+'|'+''.join(question.split()))
+    # Each verified execution has its own original session, even for the same prompt.
+    case=sha('session|'+ev['session'])
     return data,ev,case
 
 

@@ -80,6 +80,8 @@ def review(client,config,root):
 
 
 def show(status):
+    if 'added' in status:
+        print('本次新增',status['added'],'次，平台重复回执',status['duplicates'],'条')
     print('已制表',status['prepared'],'已确认',status['confirmed'],'待补报',status['pending'],
           '其中被拒收',status['errors'])
     if status['errors']:

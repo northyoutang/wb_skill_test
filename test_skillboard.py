@@ -117,7 +117,7 @@ class BoardTests(unittest.TestCase):
         self.assertTrue(all(r['result'].startswith('初检符合') for r in snap['records']))
         monitor=Monitor(self.root,self.cfg,self.home)
         self.addCleanup(monitor.close)
-        self.assertEqual([e['status'] for e in monitor.collect(snap)],['待验收','重复测试'])
+        self.assertEqual([e['status'] for e in monitor.collect(snap)],['待验收','待验收'])
         r=snap['records'][0]
         data,ev,case=review_data(self.root,self.cfg,self.home,r,jobs[0],catalog())
         with self.assertRaises(ValueError):
@@ -172,8 +172,10 @@ class BoardTests(unittest.TestCase):
             self.assertEqual(call.call_count,1)
         with patch.object(c,'call',side_effect=[agent,Rejected('HTTP 403')]):
             self.assertEqual(c.flush()['errors'],1)
-        with patch.object(c,'call',side_effect=[agent,{'id':j['qaId']},agent]):
-            self.assertEqual(c.flush(retry=True)['confirmed'],1)
+        with patch.object(c,'call',side_effect=[agent,{'id':j['qaId'],'duplicate':True},agent]):
+            received=c.flush(retry=True)
+            self.assertEqual((received['confirmed'],received['added'],received['duplicates']),(1,0,1))
+            self.assertTrue(c.acknowledgement(j['qaId'],1)['duplicate'])
             self.assertEqual(c.flush()['sent'],0)
         with self.assertRaises(ValueError):c.report(j['qaId'],1)
 
@@ -189,7 +191,7 @@ class BoardTests(unittest.TestCase):
         if op=='ping':
             return dict(agent=self.cfg['SB_AGENT'])
         self.assertEqual(op,'report')
-        return dict(id=data['id'],n=data['n'])
+        return dict(id=data['id'],n=data['n'],duplicate=False)
 
     def make_plan(self, times):
         self.cfg['times']=times
@@ -233,7 +235,7 @@ class BoardTests(unittest.TestCase):
         watch=Monitor(self.root,self.cfg,self.home)
         self.addCleanup(watch.close)
         self.assertEqual(watch.collect(snap)[0]['status'],'免费限额中断')
-        retry=dict(events[0],content=[dict(text='请继续执行任务')])
+        retry=dict(events[0],timestamp=refused['timestamp'],content=[dict(text='请继续执行任务')])
         events[-2]['providerData']=dict(model="hy4.1-flash",rawUsage=dict(credit=1.5))
         # Some clients append a tool call before producing a new terminal.
         save([events[0],refused,events[1]])
@@ -248,7 +250,7 @@ class BoardTests(unittest.TestCase):
         done=updated['records'][0]
         self.assertEqual((done['done'],done['credits'],done['count'],done['answer']),(True,1.5,1,'本机测试答案'))
         self.assertNotIn('quotaToken',done)
-        self.assertEqual(watch.collect(updated)[0]['status'],'仅本地')
+        self.assertEqual(watch.collect(updated)[0]['status'],'待验收')
         self.assertNotIn(job['id'],[j['id'] for j in updated['remaining']])
         # Never retry a refusal after a tool call or a recorded charge.
         save(events[:-1]+[refused])
@@ -264,7 +266,7 @@ class BoardTests(unittest.TestCase):
                      error=dict(code='usage_limit_exceeded'),timestamp=events[0]['timestamp']+1)
         msg='<user_query>请继续完成未完成的任务。</user_query>'
         extra=dict(type='input_text',text='<system-reminder data-role="additional-data">\n<current_time>10:18</current_time>\n</system-reminder>')
-        retry=dict(events[0],content=[extra,dict(type='input_text',text=msg)])
+        retry=dict(events[0],timestamp=refused['timestamp'],content=[extra,dict(type='input_text',text=msg)])
         events[1]['providerData']=dict(model='hy4.1-flash',rawUsage=dict(credit=0.64))
         events[-2]['providerData']=dict(model='hy4.1-flash',rawUsage=dict(credit=0.07))
         def replay(user,terminal):
@@ -290,9 +292,17 @@ class BoardTests(unittest.TestCase):
         self.assertNotIn(row['id'],[x['id'] for x in snap['remaining']])
         watch=Monitor(self.root,self.cfg,self.home)
         self.addCleanup(watch.close)
-        self.assertEqual(watch.collect(snap)[0]['status'],'仅本地')
+        self.assertEqual(watch.collect(snap)[0]['status'],'待验收')
         from skillboard.auto import completion
         self.assertEqual(completion(watch,snap)[0],1)
+        for invalid in (dict(retry,sessionId='wrong'),dict(retry,timestamp=1),
+                        dict(retry,content=[dict(text=msg+'附加问题')])):
+            with self.assertRaises(ValueError):
+                extract([events[0],refused,invalid]+events[1:],job['qaId'],self.skill)
+        with self.assertRaises(ValueError):
+            extract([events[0],events[1],refused,retry]+events[1:],job['qaId'],self.skill)
+        with self.assertRaisesRegex(ValueError,'计费'):
+            review_data(self.root,self.cfg,self.home,dict(row,credits=0),job,catalog())
 
     def test_billed_turn_with_no_skill_does_not_use_a_planned_slot(self):
         jobs=self.snapshot()['remaining']
@@ -324,17 +334,21 @@ class BoardTests(unittest.TestCase):
             self.assertIn('未达到',self.finish(None)[0])
             api.assert_not_called()
             self.assertEqual(self.finish('finished')[1],0)
-            self.assertEqual(api.call_count,2)
+            self.assertEqual(api.call_count,3)
             payload=api.call_args.args[1]
             self.assertEqual(payload['result'],'初检符合')
+            self.assertEqual(payload['n'],1)
+            self.assertIn('第2次（计划2次）',payload['note'])
+            self.assertEqual(read(self.root/'SB-auto.json')['addedThisRun'],2)
             for secret in ('固定问题','本机测试答案',self.cfg['SB_KEY'],str(self.home)):
                 self.assertNotIn(secret,json.dumps(payload,ensure_ascii=False))
             self.assertEqual(self.finish('check')[1],0)
-            self.assertEqual(api.call_count,2)
+            self.assertEqual(api.call_count,3)
         stats=read(self.root/'SB-auto.json')
-        self.assertEqual(stats['statuses'],{'已提交':1,'重复测试':1})
+        self.assertEqual(stats['statuses'],{'已提交':2})
+        self.assertEqual(stats['addedThisRun'],0)
         self.assertEqual(stats['completed'],2)
-        self.assertEqual(len(list((self.root/'reports').glob('QA-*.json'))),1)
+        self.assertEqual(len(list((self.root/'reports').glob('QA-*.json'))),2)
 
     def test_43_completed_then_credit_exhaustion(self):
         jobs=self.make_plan(10)
@@ -349,12 +363,12 @@ class BoardTests(unittest.TestCase):
             self.write_failure(jobs[43],44,'当前账户积分已用完，请充值。')
             self.assertTrue(self.snapshot()['records'][-1]['creditsExhausted'])
             self.assertIn('积分耗尽',self.finish('check')[0])
-            self.assertEqual(api.call_count,6)
+            self.assertEqual(api.call_count,44)
             self.assertTrue(all(x.args[1]['result']=='初检异常' for x in api.call_args_list[1:]))
         stats=read(self.root/'SB-auto.json')
-        self.assertEqual(stats['statuses'],{'已提交':5,'重复测试':38,'调用失败':1})
+        self.assertEqual(stats['statuses'],{'已提交':43,'调用失败':1})
         self.assertEqual(stats['completed'],43)
-        self.assertEqual(stats['confirmed'],5)
+        self.assertEqual(stats['confirmed'],43)
 
     def test_credit_code_and_queue_survive_ping_failure(self):
         jobs=self.make_plan(3)
@@ -383,7 +397,7 @@ class BoardTests(unittest.TestCase):
         self.make_turns(jobs)
         with patch.object(Client,'call') as api:
             self.finish('finished')
-            self.assertEqual(read(self.root/'SB-auto.json')['statuses']['待验收'],1)
+            self.assertEqual(read(self.root/'SB-auto.json')['statuses']['待验收'],2)
             write(self.meta,dict(self.skill,version='wrong'))
             self.finish('finished')
             self.assertEqual(read(self.root/'SB-auto.json')['statuses'],{'待核验':2})
@@ -406,7 +420,7 @@ class BoardTests(unittest.TestCase):
             with patch.object(sys,'argv',['launcher.py','--finish']):
                 self.assertEqual(launcher.main(),0)
             self.assertEqual(runner.call_count,2)
-            self.assertEqual([x.args[0] for x in api.call_args_list].count('report'),1)
+            self.assertEqual([x.args[0] for x in api.call_args_list].count('report'),2)
 
     def test_manual_draft_is_not_sent_and_rejection_stops_batch(self):
         jobs=self.make_plan(1)
@@ -430,6 +444,66 @@ class BoardTests(unittest.TestCase):
             self.assertEqual(self.finish('check')[1],0)
             self.assertEqual(api.call_count,6)
         self.assertEqual(read(self.root/'SB-auto.json')['statuses'],{'已提交':4,'已保存':1})
+
+    def test_paid_repeats_keep_one_real_id_each_and_separate_ack_counts(self):
+        jobs=self.make_plan(2)
+        for i,job in enumerate(jobs,1):
+            self.skill=catalog()[job['skill']]
+            events=self.generate(job,i)
+            events[-2]['providerData']=dict(model='hy4.1-flash',rawUsage=dict(credit=0.65))
+            (self.logs/f'{i}.jsonl').write_text('\n'.join(json.dumps(e,ensure_ascii=False)
+                                               for e in events)+'\n',encoding='utf8')
+        posted={}
+        def reply(op,data):
+            if op=='ping':return {'agent':self.cfg['SB_AGENT']}
+            self.assertNotIn(data['id'],posted)
+            posted[data['id']]=data
+            return {'id':data['id'],'duplicate':len(posted)==1}
+        with patch.object(Client,'call',side_effect=reply):
+            self.assertEqual(self.finish('check')[1],0)
+            status=read(self.root/'SB-auto.json')
+            self.assertEqual((status['confirmed'],status['addedThisRun'],status['duplicateThisRun']),(10,9,1))
+            self.assertEqual(list(status['confirmedBySkill'].values()),[2]*5)
+            for j in jobs:
+                p=posted[j['qaId']]
+                self.assertEqual((p['n'],p['credits'],p['model']),(1,0.65,'hy4.1-flash'))
+                self.assertIn(f"第{int(j['id'][-3:])}次（计划2次）",p['note'])
+            self.assertEqual(self.finish('check')[1],0)
+        self.assertEqual(len(posted),10)
+        self.assertEqual(sum(e['ack']['duplicate'] for e in read(self.root/'SB-evidence.json')),1)
+        self.assertEqual(read(self.root/'SB-auto.json')['addedThisRun'],0)
+
+    def test_incomplete_ack_stays_pending_and_reuses_original_request(self):
+        self.make_turns(self.snapshot()['remaining'])
+        requests=[]
+        def send(op,data):
+            if op=='ping':return {'agent':self.cfg['SB_AGENT']}
+            requests.append(data)
+            if len(requests)==1:return {'id':data['id']}
+            return {'id':data['id'],'duplicate':len(requests)==2}
+        with patch.object(Client,'call',side_effect=send):
+            self.assertEqual(self.finish('check')[1],2)
+            self.assertEqual(read(self.root/'SB-auto.json')['pending'],2)
+            client=Client(self.cfg,self.home)
+            self.addCleanup(client.db.close)
+            r=client.flush()
+            self.assertEqual((r['added'],r['duplicates'],r['pending']),(1,1,0))
+            self.assertEqual(requests[0],requests[1])
+
+    def test_legacy_question_key_does_not_hide_a_new_execution(self):
+        jobs=self.snapshot()['remaining']
+        self.make_turns(jobs)
+        r=self.snapshot()['records'][0]
+        data,ev,case=review_data(self.root,self.cfg,self.home,r,jobs[0],catalog())
+        client=Client(self.cfg,self.home)
+        self.addCleanup(client.db.close)
+        payload=make_report(data,ev,self.skill,'初检符合','已验收',self.cfg['SB_KEY'])
+        client.save(payload,'legacy-question-key',ev)
+        with patch.object(Client,'call',side_effect=self.fake_api) as api:
+            self.assertEqual(self.finish('check')[1],0)
+            self.assertEqual(api.call_count,2)
+            self.assertEqual(api.call_args.args[1]['id'],jobs[1]['qaId'])
+        self.assertEqual(read(self.root/'SB-auto.json')['statuses'],{'已提交':1,'已保存':1})
 
     def test_wrong_response_id(self):
         c=Client(self.cfg,self.home)
