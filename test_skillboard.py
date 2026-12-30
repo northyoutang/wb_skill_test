@@ -196,7 +196,9 @@ class BoardTests(unittest.TestCase):
     def make_plan(self, times):
         self.cfg['times']=times
         write(self.root/'config.json',self.cfg)
-        skills=read(SOURCE/'skills.json')
+        # These scenarios simulate five skills regardless of the local test plan.
+        skills=[dict(id=s['key'],name=s['name'],input='固定问题'+s['name'],
+                     expected='预期答案',re='预期答案') for s in list(catalog().values())[:5]]
         write(self.root/'skills.json',skills)
         for skill in skills:
             entry=catalog()[skill['id']]

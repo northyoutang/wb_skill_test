@@ -138,5 +138,110 @@
     "key": "jyp-click-flow",
     "version": "1.0.0",
     "skillId": "skill_2135894882624200704"
+  },
+  {
+    "name": "剪映工程草稿与字幕交付",
+    "author": "技用派",
+    "key": "jyp-cut-timeline",
+    "version": "1.0.0",
+    "skillId": "skill_2138259252391919616"
+  },
+  {
+    "name": "课题结题报告与成果验收整理",
+    "author": "技用派",
+    "key": "jyp-grant-close",
+    "version": "1.0.0",
+    "skillId": "skill_2138259228487729152"
+  },
+  {
+    "name": "投标报价评分与成本测算",
+    "author": "技用派",
+    "key": "jyp-bid-score",
+    "version": "1.0.0",
+    "skillId": "skill_2138259194992017408"
+  },
+  {
+    "name": "政企公文样稿套用与排版",
+    "author": "技用派",
+    "key": "jyp-memo-format",
+    "version": "1.0.0",
+    "skillId": "skill_2138259169630175232"
+  },
+  {
+    "name": "企业流程图与跨部门泳道图绘制",
+    "author": "技用派",
+    "key": "jyp-lane-map",
+    "version": "1.0.0",
+    "skillId": "skill_2138259147102306304"
+  },
+  {
+    "name": "课题申报书与研究计划编写",
+    "author": "技用派",
+    "key": "jyp-grant-workplan",
+    "version": "1.0.0",
+    "skillId": "skill_2138259122531221504"
+  },
+  {
+    "name": "论文统计分析与三线表生成",
+    "author": "技用派",
+    "key": "jyp-stats-table",
+    "version": "1.0.0",
+    "skillId": "skill_2138259093460500480"
+  },
+  {
+    "name": "科研机制图与实验流程绘制",
+    "author": "技用派",
+    "key": "jyp-lab-map",
+    "version": "1.0.0",
+    "skillId": "skill_2138259068543254528"
+  },
+  {
+    "name": "银行流水与日记账差异核对",
+    "author": "技用派",
+    "key": "jyp-cashbook-delta",
+    "version": "1.0.0",
+    "skillId": "skill_2138259044069490688"
+  },
+  {
+    "name": "个股深度研究与公司价值分析",
+    "author": "技用派",
+    "key": "jyp-value-lens",
+    "version": "1.0.0",
+    "skillId": "skill_2138259018123264000"
+  },
+  {
+    "name": "品牌AI搜索可见度与竞品诊断",
+    "author": "技用派",
+    "key": "jyp-geo-evidence",
+    "version": "1.0.0",
+    "skillId": "skill_2138259001186664448"
+  },
+  {
+    "name": "GEO文章生成与品牌推广",
+    "author": "技用派",
+    "key": "jyp-geo-editor",
+    "version": "1.0.0",
+    "skillId": "skill_2138258988936683520"
+  },
+  {
+    "name": "企业授信尽调与信贷分析报告",
+    "author": "技用派",
+    "key": "jyp-credit-file",
+    "version": "1.0.0",
+    "skillId": "skill_2138258971024572416"
+  },
+  {
+    "name": "GEO全链路营销专家",
+    "author": "技用派",
+    "key": "jyp-geo-studio",
+    "version": "1.0.0",
+    "skillId": "skill_2138258954890199040"
+  },
+  {
+    "name": "股票交易记录分析与复盘助手",
+    "author": "技用派",
+    "key": "jyp-market-session",
+    "version": "1.1.0",
+    "skillId": "skill_2138258939682144256"
   }
 ]
