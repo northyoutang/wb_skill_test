@@ -1,0 +1,16 @@
+{
+  "tag": "1019b5e67a9d483c",
+  "start": 1798591807522,
+  "board": {
+    "run": "cfa662af98a44aa083b15968c871e910",
+    "agent": "唐1",
+    "machine": "f28efc46cd49251571ac77749e26dcfdacd70312fe308e65a55de325fa6f1463"
+  },
+  "skillIds": [
+    "evidence-led-journal-manuscript-editor",
+    "word-professional-layout",
+    "software-copyright-dossier",
+    "crossborder-product-desk",
+    "lean-code-guard"
+  ]
+}

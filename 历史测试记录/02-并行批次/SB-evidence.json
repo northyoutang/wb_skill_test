@@ -1,0 +1,267 @@
+[
+  {
+    "id": "CXA-001",
+    "n": 1,
+    "skill": "evidence-led-journal-manuscript-editor",
+    "qaId": "QA-8bbfda61f9369f9682d9075c163eee78",
+    "status": "已提交",
+    "hint": "初检符合，待复核",
+    "evidence": {
+      "session": "a9ebbad2-5c36-4a0c-b995-6ab7d5c91551",
+      "callId": "chatcmpl-tool-a13b481c51cf1ab7",
+      "receiptId": "01a2c0b6-839b-7d38-ae34-8ec3e13bf847",
+      "start": "2026-12-29T07:31:47.145+00:00",
+      "end": "2026-12-29T07:32:13.471+00:00",
+      "inputHash": "62c7b48cb95ddbf591e8945bedded686986d85d37108914e5b5616ad4b43385a",
+      "outputHash": "bca9e038b64c23552d29a30fe6516cdcb303df3fef7d671fc92fc97be1e5ce18"
+    },
+    "seconds": 26.326,
+    "credits": 0.0,
+    "model": "hy4.1-flash-free",
+    "result": "初检符合"
+  },
+  {
+    "id": "CXB-001",
+    "n": 1,
+    "skill": "word-professional-layout",
+    "qaId": "QA-96044832df2aaa27dc2251599dc90ff2",
+    "status": "已提交",
+    "hint": "初检符合，待复核",
+    "evidence": {
+      "session": "cdc717f3-4853-4990-8237-10a76674ec03",
+      "callId": "chatcmpl-tool-ad49f9ca0458f498",
+      "receiptId": "01a2c0b6-ab72-7fde-86b0-340f85972798",
+      "start": "2026-12-29T07:31:56.352+00:00",
+      "end": "2026-12-29T07:32:20.518+00:00",
+      "inputHash": "9cd8fc1a8e025199833a0a2402c58914eecc05c9c51a450b6ce685aae7033519",
+      "outputHash": "6ab05f1dcb652e30b6bd266287c474c9e75c0218b16c8913450b479376f5497b"
+    },
+    "seconds": 24.166,
+    "credits": 0.0,
+    "model": "hy4.1-flash-free",
+    "result": "初检符合"
+  },
+  {
+    "id": "CXC-001",
+    "n": 1,
+    "skill": "software-copyright-dossier",
+    "qaId": "QA-ea63b793fc2252a1bfb753caed6c8ffa",
+    "status": "已提交",
+    "hint": "初检符合，待复核",
+    "evidence": {
+      "session": "e072022b-c647-4fb9-8f60-ddb05a1f1201",
+      "callId": "chatcmpl-tool-8b3c769cc81320a6",
+      "receiptId": "01a2c0b6-e137-72f3-ac1f-6d7f745d9e6e",
+      "start": "2026-12-29T07:32:10.983+00:00",
+      "end": "2026-12-29T07:32:24.238+00:00",
+      "inputHash": "f071f8527e3f670f0aa669902b62e00781991ebff487cf02198bdfd6afa397cc",
+      "outputHash": "a858a4fb446cff77bd31678afabf36542a950bddf714b38fdc90085e8b7bc523"
+    },
+    "seconds": 13.255,
+    "credits": 0.0,
+    "model": "hy4.1-flash-free",
+    "result": "初检符合"
+  },
+  {
+    "id": "CXD-001",
+    "n": 1,
+    "skill": "crossborder-product-desk",
+    "qaId": "QA-4556da2f5117cea6f8b5e9750ebd5a2b",
+    "status": "已提交",
+    "hint": "初检符合，待复核",
+    "evidence": {
+      "session": "bce9d450-7c93-4013-bf42-6b3ee13e52bd",
+      "callId": "chatcmpl-tool-8b321c1bdbcf497e",
+      "receiptId": "01a2c0b7-0eab-73a9-9e20-fc9f3dc172f3",
+      "start": "2026-12-29T07:32:21.013+00:00",
+      "end": "2026-12-29T07:32:53.304+00:00",
+      "inputHash": "169eef18f63d72e927e791224748b6cf74e074a3291f262dabe84d9e91241754",
+      "outputHash": "0214867fb48f741892a33024be43f18eb13eaa0be7802b14ae83d0cd630bf7d5"
+    },
+    "seconds": 32.291,
+    "credits": 0.0,
+    "model": "hy4.1-flash-free",
+    "result": "初检符合"
+  },
+  {
+    "id": "CXE-001",
+    "n": 1,
+    "skill": "lean-code-guard",
+    "qaId": "QA-12b7f61f78952ba8a3d76b40bcd9387c",
+    "status": "已提交",
+    "hint": "初检符合，待复核",
+    "evidence": {
+      "session": "8ecfc0e1-8727-426d-86da-6cf2df032118",
+      "callId": "chatcmpl-tool-931506833ed05119",
+      "receiptId": "01a2c0b7-6678-7a6e-885c-76a61c083a72",
+      "start": "2026-12-29T07:32:35.071+00:00",
+      "end": "2026-12-29T07:32:58.252+00:00",
+      "inputHash": "e4a04d0ac2ec86cb19fab22bb2dfe94488b4d722d992fd324d8fb4ac446d360b",
+      "outputHash": "385a5739652ef52fa65187bc591c3f96d16833989e97b935bd657fdc5678d508"
+    },
+    "seconds": 23.181,
+    "credits": 0.0,
+    "model": "hy4.1-flash-free",
+    "result": "初检符合"
+  },
+  {
+    "id": "CXA-002",
+    "n": 1,
+    "skill": "evidence-led-journal-manuscript-editor",
+    "qaId": "QA-6a0c7620b04655845cd83cb36219d22c",
+    "status": "重复测试",
+    "reason": "同一技能和题目仅可作为一个独立用例"
+  },
+  {
+    "id": "CXB-002",
+    "n": 1,
+    "skill": "word-professional-layout",
+    "qaId": "QA-b8e760dbc9d90f3df7189e4cfa77377d",
+    "status": "重复测试",
+    "reason": "同一技能和题目仅可作为一个独立用例"
+  },
+  {
+    "id": "CXC-002",
+    "n": 1,
+    "skill": "software-copyright-dossier",
+    "qaId": "QA-e9ba915a5a631a0a5b067087dd277851",
+    "status": "重复测试",
+    "reason": "同一技能和题目仅可作为一个独立用例"
+  },
+  {
+    "id": "CXD-002",
+    "n": 1,
+    "skill": "crossborder-product-desk",
+    "qaId": "QA-b03f9bc1c19e798ea07a267a10b53662",
+    "status": "重复测试",
+    "reason": "同一技能和题目仅可作为一个独立用例"
+  },
+  {
+    "id": "CXE-002",
+    "n": 1,
+    "skill": "lean-code-guard",
+    "qaId": "QA-a3ebe08ea5136bb6e792e5f43132226b",
+    "status": "重复测试",
+    "reason": "同一技能和题目仅可作为一个独立用例"
+  },
+  {
+    "id": "CXA-003",
+    "n": 1,
+    "skill": "evidence-led-journal-manuscript-editor",
+    "qaId": "QA-e511bc94982dea713cb54b8ca1cd52b2",
+    "status": "重复测试",
+    "reason": "同一技能和题目仅可作为一个独立用例"
+  },
+  {
+    "id": "CXB-003",
+    "n": 1,
+    "skill": "word-professional-layout",
+    "qaId": "QA-6256888aebb0f5ea335d088407817a27",
+    "status": "重复测试",
+    "reason": "同一技能和题目仅可作为一个独立用例"
+  },
+  {
+    "id": "CXC-003",
+    "n": 1,
+    "skill": "software-copyright-dossier",
+    "qaId": "QA-d377f4f37ebf6363791ed0fbd190efa1",
+    "status": "重复测试",
+    "reason": "同一技能和题目仅可作为一个独立用例"
+  },
+  {
+    "id": "CXD-003",
+    "n": 1,
+    "skill": "crossborder-product-desk",
+    "qaId": "QA-881094ac6b46e5a59a9a7340d25b84db",
+    "status": "重复测试",
+    "reason": "同一技能和题目仅可作为一个独立用例"
+  },
+  {
+    "id": "CXE-003",
+    "n": 1,
+    "skill": "lean-code-guard",
+    "qaId": "QA-3da9f6496a73f05626174f796ee15a68",
+    "status": "重复测试",
+    "reason": "同一技能和题目仅可作为一个独立用例"
+  },
+  {
+    "id": "CXA-004",
+    "n": 1,
+    "skill": "evidence-led-journal-manuscript-editor",
+    "qaId": "QA-52d89c94b4703beb92449512204f03f7",
+    "status": "重复测试",
+    "reason": "同一技能和题目仅可作为一个独立用例"
+  },
+  {
+    "id": "CXB-004",
+    "n": 1,
+    "skill": "word-professional-layout",
+    "qaId": "QA-44e74eae5122e9f891a3e8e3708578c0",
+    "status": "重复测试",
+    "reason": "同一技能和题目仅可作为一个独立用例"
+  },
+  {
+    "id": "CXC-004",
+    "n": 1,
+    "skill": "software-copyright-dossier",
+    "qaId": "QA-8877b65e740ecfea48cca8b3760cddac",
+    "status": "重复测试",
+    "reason": "同一技能和题目仅可作为一个独立用例"
+  },
+  {
+    "id": "CXD-004",
+    "n": 1,
+    "skill": "crossborder-product-desk",
+    "qaId": "QA-994ee52caf20a6196c1c9c82b9742695",
+    "status": "重复测试",
+    "reason": "同一技能和题目仅可作为一个独立用例"
+  },
+  {
+    "id": "CXE-004",
+    "n": 1,
+    "skill": "lean-code-guard",
+    "qaId": "QA-11e5fd41351f1204ebace11f28147425",
+    "status": "重复测试",
+    "reason": "同一技能和题目仅可作为一个独立用例"
+  },
+  {
+    "id": "CXA-005",
+    "n": 1,
+    "skill": "evidence-led-journal-manuscript-editor",
+    "qaId": "QA-3df8ebcf75af71819893404aebc038b1",
+    "status": "重复测试",
+    "reason": "同一技能和题目仅可作为一个独立用例"
+  },
+  {
+    "id": "CXB-005",
+    "n": 1,
+    "skill": "word-professional-layout",
+    "qaId": "QA-e7c852a1c6d2b066329c9eec1e319193",
+    "status": "重复测试",
+    "reason": "同一技能和题目仅可作为一个独立用例"
+  },
+  {
+    "id": "CXC-005",
+    "n": 1,
+    "skill": "software-copyright-dossier",
+    "qaId": "QA-d558edf7ecfbe1fec882940043140c99",
+    "status": "重复测试",
+    "reason": "同一技能和题目仅可作为一个独立用例"
+  },
+  {
+    "id": "CXD-005",
+    "n": 1,
+    "skill": "crossborder-product-desk",
+    "qaId": "QA-a3a70255141ab6cf269c5aa7195a53be",
+    "status": "待核验",
+    "reason": "需要同一会话且只有一次 Skill 调用和回执"
+  },
+  {
+    "id": "CXE-005",
+    "n": 1,
+    "skill": "lean-code-guard",
+    "qaId": "QA-7ea6d11fb8056b8d85f390614809c42c",
+    "status": "重复测试",
+    "reason": "同一技能和题目仅可作为一个独立用例"
+  }
+]

@@ -1,0 +1,37 @@
+批次 1019b5e67a9d483c 从第 1 条开始
+已识别 WorkBuddy 桌面端和“新建任务”控件。
+08:51:08 窗口就绪，首次核对免费模型，后续任务复用。 396308
+08:51:09 concurrency 10 resuming []
+08:51:21 start CXA-001 attempt 1
+08:51:22 已核对模型 Hy4.1 flash new 限时免费 0.00x
+08:51:24 CXA-001 新建 0.85s 模型 1.11s 技能和输入 1.61s
+08:51:25 submitting CXA-001 attempt 1 active 1/10
+08:51:25 CXA-001 submitted
+08:51:28 confirmed CXA-001 attempt 1 等待日志 3.39s
+08:51:28 start CXB-001 attempt 1
+08:51:29 复用免费模型 Select model: Hy4.1 flash
+08:51:31 CXB-001 新建 0.72s 模型 0.00s 技能和输入 1.69s
+SkillBoard CXA-001 调用失败 usage_limit_exceeded
+08:51:31 CXA-001 usage_limit_exceeded 0 None
+Traceback (most recent call last):
+  File "D:\Codex\SkillTest\WorkBuddy-QA-SkillBoard-Fast\WorkBuddy-QA\launcher.py", line 134, in main
+    outcome=runpy.run_path(str(ROOT/'wb.py'),init_globals={'_launcher_lock':lock},run_name='__main__')
+  File "<frozen runpy>", line 287, in run_path
+  File "<frozen runpy>", line 98, in _run_module_code
+  File "<frozen runpy>", line 88, in _run_code
+  File "D:\Codex\SkillTest\WorkBuddy-QA-SkillBoard-Fast\WorkBuddy-QA\wb.py", line 91, in <module>
+    finish_reason = run(config, sys.maxsize, refresh, ui.poll_guard, online,
+                        ui.prepare, ui.send, check_stop)
+  File "D:\Codex\SkillTest\WorkBuddy-QA-SkillBoard-Fast\WorkBuddy-QA\scheduler.py", line 198, in run
+    return dispatch(scheduler, limit, refresh, guard, online, prepare, send, snapshot)
+  File "D:\Codex\SkillTest\WorkBuddy-QA-SkillBoard-Fast\WorkBuddy-QA\scheduler.py", line 229, in dispatch
+    next_action, _ = scheduler.plan(latest, limit)
+                     ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^
+  File "D:\Codex\SkillTest\WorkBuddy-QA-SkillBoard-Fast\WorkBuddy-QA\scheduler.py", line 148, in plan
+    awaiting = self.observe(snapshot)
+  File "D:\Codex\SkillTest\WorkBuddy-QA-SkillBoard-Fast\WorkBuddy-QA\scheduler.py", line 137, in observe
+    raise RuntimeError("inspect " + key)
+RuntimeError: inspect CXA-001
+SkillBoard CXA-001 调用失败 usage_limit_exceeded
+本轮证据统计 {'调用失败': 1}
+本次停止未触发自动提交。

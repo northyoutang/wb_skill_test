@@ -1,0 +1,47 @@
+[
+  {
+    "name": "学术论文撰写与逐稿修订",
+    "skill": "evidence-led-journal-manuscript-editor",
+    "submitted": 1,
+    "calls": 0,
+    "passed": 0,
+    "left": 499,
+    "next": "CXA-002"
+  },
+  {
+    "name": "Word专业排版大师",
+    "skill": "word-professional-layout",
+    "submitted": 0,
+    "calls": 0,
+    "passed": 0,
+    "left": 500,
+    "next": "CXB-001"
+  },
+  {
+    "name": "软件著作权登记材料编制",
+    "skill": "software-copyright-dossier",
+    "submitted": 0,
+    "calls": 0,
+    "passed": 0,
+    "left": 500,
+    "next": "CXC-001"
+  },
+  {
+    "name": "跨境选品与店铺运营",
+    "skill": "crossborder-product-desk",
+    "submitted": 0,
+    "calls": 0,
+    "passed": 0,
+    "left": 500,
+    "next": "CXD-001"
+  },
+  {
+    "name": "AI编程质检官",
+    "skill": "lean-code-guard",
+    "submitted": 0,
+    "calls": 0,
+    "passed": 0,
+    "left": 500,
+    "next": "CXE-001"
+  }
+]

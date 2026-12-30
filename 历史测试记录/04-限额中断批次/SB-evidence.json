@@ -1,0 +1,10 @@
+[
+  {
+    "id": "CXA-001",
+    "n": 1,
+    "skill": "evidence-led-journal-manuscript-editor",
+    "qaId": "QA-a27ad70f1b92fcf690efcdc3a8466043",
+    "status": "调用失败",
+    "reason": "usage_limit_exceeded"
+  }
+]

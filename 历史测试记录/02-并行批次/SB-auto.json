@@ -1,0 +1,14 @@
+{
+  "tag": "765e9472e92d4a46",
+  "trigger": "已完成指定测试数量",
+  "completed": 25,
+  "target": 25,
+  "prepared": 5,
+  "confirmed": 5,
+  "pending": 0,
+  "statuses": {
+    "已提交": 5,
+    "重复测试": 19,
+    "待核验": 1
+  }
+}

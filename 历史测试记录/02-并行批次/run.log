@@ -1,0 +1,198 @@
+批次 765e9472e92d4a46 从第 1 条开始
+已识别 WorkBuddy 桌面端和“新建任务”控件。
+15:31:30 窗口就绪，首次核对免费模型，后续任务复用。 396308
+15:31:30 concurrency 10 resuming []
+15:31:33 start CXA-001 attempt 1
+15:31:35 已核对模型 Hy4.1 flash new 限时免费 0.00x
+15:31:37 CXA-001 新建 0.66s 模型 1.33s 技能和输入 1.70s
+15:31:38 submitting CXA-001 attempt 1 active 1/10
+15:31:38 CXA-001 submitted
+15:31:47 confirmed CXA-001 attempt 1 等待日志 9.08s
+15:31:47 start CXB-001 attempt 1
+15:31:48 复用免费模型 Select model: Hy4.1 flash
+15:31:50 CXB-001 新建 1.08s 模型 0.00s 技能和输入 1.80s
+15:31:51 submitting CXB-001 attempt 1 active 2/10
+15:31:51 CXB-001 submitted
+15:31:56 confirmed CXB-001 attempt 1 等待日志 5.92s
+15:31:58 start CXC-001 attempt 1
+15:31:59 复用免费模型 Select model: Hy4.1 flash
+15:32:01 CXC-001 新建 1.27s 模型 0.00s 技能和输入 1.79s
+15:32:01 submitting CXC-001 attempt 1 active 3/10
+15:32:02 CXC-001 submitted
+15:32:11 confirmed CXC-001 attempt 1 等待日志 9.63s
+15:32:11 start CXD-001 attempt 1
+15:32:12 复用免费模型 Select model: Hy4.1 flash
+15:32:14 CXD-001 新建 0.92s 模型 0.00s 技能和输入 2.24s
+SkillBoard CXA-001 待验收 
+15:32:14 CXA-001 completed 1 0
+15:32:15 submitting CXD-001 attempt 1 active 3/10
+15:32:15 CXD-001 submitted
+SkillBoard CXB-001 待验收 
+15:32:21 CXB-001 completed 1 0
+15:32:21 confirmed CXD-001 attempt 1 等待日志 5.90s
+15:32:21 start CXE-001 attempt 1
+15:32:22 复用免费模型 Select model: Hy4.1 flash
+15:32:24 CXE-001 新建 1.10s 模型 0.00s 技能和输入 1.82s
+SkillBoard CXC-001 待验收 
+15:32:24 CXC-001 completed 1 0
+15:32:25 submitting CXE-001 attempt 1 active 2/10
+15:32:25 CXE-001 submitted
+15:32:35 confirmed CXE-001 attempt 1 等待日志 9.39s
+15:32:35 start CXA-002 attempt 1
+15:32:36 复用免费模型 Select model: Hy4.1 flash
+15:32:38 CXA-002 新建 1.42s 模型 0.00s 技能和输入 1.89s
+15:32:39 submitting CXA-002 attempt 1 active 3/10
+15:32:39 CXA-002 submitted
+15:32:48 confirmed CXA-002 attempt 1 等待日志 9.73s
+15:32:50 start CXB-002 attempt 1
+15:32:52 复用免费模型 Select model: Hy4.1 flash
+15:32:53 CXB-002 新建 1.13s 模型 0.00s 技能和输入 1.89s
+SkillBoard CXD-001 待验收 
+15:32:54 CXD-001 completed 1 0
+15:32:54 submitting CXB-002 attempt 1 active 3/10
+15:32:54 CXB-002 submitted
+15:32:58 confirmed CXB-002 attempt 1 等待日志 4.15s
+15:32:58 start CXC-002 attempt 1
+15:33:00 复用免费模型 Select model: Hy4.1 flash
+15:33:01 CXC-002 新建 1.24s 模型 0.00s 技能和输入 1.81s
+SkillBoard CXE-001 待验收 
+15:33:02 CXE-001 completed 1 0
+15:33:02 submitting CXC-002 attempt 1 active 3/10
+15:33:02 CXC-002 submitted
+15:33:07 confirmed CXC-002 attempt 1 等待日志 4.56s
+15:33:07 start CXD-002 attempt 1
+15:33:08 复用免费模型 Select model: Hy4.1 flash
+15:33:10 CXD-002 新建 0.97s 模型 0.00s 技能和输入 2.13s
+15:33:10 CXB-002 completed 1 0
+15:33:11 submitting CXD-002 attempt 1 active 3/10
+15:33:11 CXD-002 submitted
+15:33:15 confirmed CXD-002 attempt 1 等待日志 4.30s
+15:33:16 start CXE-002 attempt 1
+15:33:17 复用免费模型 Select model: Hy4.1 flash
+15:33:19 CXE-002 新建 1.37s 模型 0.00s 技能和输入 1.86s
+15:33:19 CXC-002 completed 1 0
+15:33:20 submitting CXE-002 attempt 1 active 3/10
+15:33:20 CXE-002 submitted
+15:33:24 CXD-002 completed 1 0
+15:33:24 confirmed CXE-002 attempt 1 等待日志 4.17s
+15:33:24 start CXA-003 attempt 1
+15:33:25 复用免费模型 Select model: Hy4.1 flash
+15:33:27 CXA-003 新建 0.92s 模型 0.00s 技能和输入 1.91s
+15:33:28 submitting CXA-003 attempt 1 active 3/10
+15:33:28 CXA-003 submitted
+15:33:32 confirmed CXA-003 attempt 1 等待日志 4.79s
+15:33:32 start CXB-003 attempt 1
+15:33:33 复用免费模型 Select model: Hy4.1 flash
+15:33:35 CXB-003 新建 0.97s 模型 0.00s 技能和输入 1.74s
+15:33:35 CXE-002 completed 1 0
+15:33:36 submitting CXB-003 attempt 1 active 3/10
+15:33:36 CXB-003 submitted
+15:33:37 CXA-002 completed 1 0
+15:33:41 confirmed CXB-003 attempt 1 等待日志 4.56s
+15:33:42 start CXC-003 attempt 1
+15:33:43 复用免费模型 Select model: Hy4.1 flash
+15:33:45 CXC-003 新建 1.21s 模型 0.00s 技能和输入 1.85s
+15:33:46 submitting CXC-003 attempt 1 active 3/10
+15:33:46 CXC-003 submitted
+15:33:49 CXA-003 completed 1 0
+15:33:50 confirmed CXC-003 attempt 1 等待日志 4.23s
+15:33:50 start CXD-003 attempt 1
+15:33:52 复用免费模型 Select model: Hy4.1 flash
+15:33:54 CXD-003 新建 1.23s 模型 0.00s 技能和输入 2.04s
+15:33:54 CXB-003 completed 1 0
+15:33:54 submitting CXD-003 attempt 1 active 2/10
+15:33:55 CXD-003 submitted
+15:33:59 confirmed CXD-003 attempt 1 等待日志 4.95s
+15:33:59 start CXE-003 attempt 1
+15:34:00 复用免费模型 Select model: Hy4.1 flash
+15:34:02 CXE-003 新建 0.97s 模型 0.00s 技能和输入 1.79s
+15:34:02 CXC-003 completed 1 0
+15:34:03 submitting CXE-003 attempt 1 active 2/10
+15:34:03 CXE-003 submitted
+15:34:12 confirmed CXE-003 attempt 1 等待日志 8.52s
+15:34:15 start CXA-004 attempt 1
+15:34:16 复用免费模型 Select model: Hy4.1 flash
+15:34:17 CXA-004 新建 0.99s 模型 0.00s 技能和输入 1.78s
+15:34:18 submitting CXA-004 attempt 1 active 3/10
+15:34:18 CXA-004 submitted
+15:34:24 confirmed CXA-004 attempt 1 等待日志 5.41s
+15:34:24 start CXB-004 attempt 1
+15:34:25 复用免费模型 Select model: Hy4.1 flash
+15:34:27 CXB-004 新建 1.39s 模型 0.00s 技能和输入 1.68s
+15:34:28 submitting CXB-004 attempt 1 active 4/10
+15:34:28 CXB-004 submitted
+15:34:36 confirmed CXB-004 attempt 1 等待日志 8.18s
+15:34:53 start CXC-004 attempt 1
+15:34:54 复用免费模型 Select model: Hy4.1 flash
+15:34:56 CXC-004 新建 0.97s 模型 0.00s 技能和输入 1.72s
+15:34:57 submitting CXC-004 attempt 1 active 5/10
+15:34:57 CXC-004 submitted
+15:35:04 confirmed CXC-004 attempt 1 等待日志 6.81s
+15:35:04 start CXD-004 attempt 1
+15:35:05 复用免费模型 Select model: Hy4.1 flash
+15:35:07 CXD-004 新建 1.55s 模型 0.00s 技能和输入 1.75s
+15:35:07 CXD-003 completed 1 0
+15:35:08 submitting CXD-004 attempt 1 active 5/10
+15:35:08 CXD-004 submitted
+15:35:09 CXE-003 completed 1 0
+15:35:13 CXB-004 completed 1 0
+15:35:13 confirmed CXD-004 attempt 1 等待日志 4.89s
+15:35:13 start CXE-004 attempt 1
+15:35:14 复用免费模型 Select model: Hy4.1 flash
+15:35:16 CXE-004 新建 0.98s 模型 0.00s 技能和输入 2.11s
+15:35:17 submitting CXE-004 attempt 1 active 4/10
+15:35:17 CXE-004 submitted
+15:35:18 CXC-004 completed 1 0
+15:35:20 CXA-004 completed 1 0
+15:35:21 confirmed CXE-004 attempt 1 等待日志 3.80s
+15:35:22 start CXA-005 attempt 1
+15:35:23 复用免费模型 Select model: Hy4.1 flash
+15:35:25 CXA-005 新建 0.98s 模型 0.00s 技能和输入 2.12s
+15:35:26 submitting CXA-005 attempt 1 active 3/10
+15:35:26 CXA-005 submitted
+15:35:29 confirmed CXA-005 attempt 1 等待日志 3.95s
+15:35:29 start CXB-005 attempt 1
+15:35:31 复用免费模型 Select model: Hy4.1 flash
+15:35:33 CXB-005 新建 1.33s 模型 0.00s 技能和输入 1.90s
+15:35:33 CXD-004 completed 1 0
+15:35:33 CXE-004 completed 1 0
+15:35:34 submitting CXB-005 attempt 1 active 2/10
+15:35:34 CXB-005 submitted
+15:35:37 confirmed CXB-005 attempt 1 等待日志 3.81s
+15:35:37 start CXC-005 attempt 1
+15:35:39 复用免费模型 Select model: Hy4.1 flash
+15:35:41 CXC-005 新建 1.19s 模型 0.00s 技能和输入 2.23s
+15:35:42 submitting CXC-005 attempt 1 active 3/10
+15:35:42 CXC-005 submitted
+15:35:44 CXA-005 completed 1 0
+15:35:47 confirmed CXC-005 attempt 1 等待日志 5.57s
+15:35:49 start CXD-005 attempt 1
+15:35:50 复用免费模型 Select model: Hy4.1 flash
+15:35:52 CXD-005 新建 1.14s 模型 0.00s 技能和输入 1.97s
+15:35:53 submitting CXD-005 attempt 1 active 3/10
+15:35:53 CXD-005 submitted
+15:35:53 CXB-005 completed 1 0
+15:35:57 confirmed CXD-005 attempt 1 等待日志 4.83s
+15:35:57 start CXE-005 attempt 1
+15:35:58 复用免费模型 Select model: Hy4.1 flash
+15:36:01 CXE-005 新建 1.02s 模型 0.00s 技能和输入 2.48s
+15:36:02 submitting CXE-005 attempt 1 active 3/10
+15:36:02 CXE-005 submitted
+15:36:05 confirmed CXE-005 attempt 1 等待日志 3.26s
+SkillBoard CXD-005 待核验 需要同一会话且只有一次 Skill 调用和回执
+15:36:10 CXD-005 completed 1 0
+15:36:17 CXE-005 completed 1 0
+15:36:36 CXC-005 completed 1 0
+15:36:36 runner finished remaining 0
+SkillBoard CXA-001 待验收 
+SkillBoard CXB-001 待验收 
+SkillBoard CXC-001 待验收 
+SkillBoard CXD-001 待验收 
+SkillBoard CXE-001 待验收 
+SkillBoard CXD-005 待核验 需要同一会话且只有一次 Skill 调用和回执
+SkillBoard CXA-001 初检符合 已提交
+SkillBoard CXB-001 初检符合 已提交
+SkillBoard CXC-001 初检符合 已提交
+SkillBoard CXD-001 初检符合 已提交
+SkillBoard CXE-001 初检符合 已提交
+已完成指定测试数量，已触发 SkillBoard 自动提交。有效完成 25/25，此次新建报告 5 条，本批已确认 5 条，待补报 0 条，重复测试 19 条，调用失败 0 条，需人工处理 1 条。

@@ -1,0 +1,21 @@
+[
+  {
+    "error": "usage_limit_exceeded",
+    "creditsExhausted": false,
+    "id": "CXA-001",
+    "skill": "evidence-led-journal-manuscript-editor",
+    "credits": null,
+    "done": true,
+    "input": "【QA-a27ad70f1b92fcf690efcdc3a8466043】【CXA-001】1019b5e67a9d483c 仅有80份横断面问卷，发现阅读时间与成绩正相关。把“阅读提高了成绩”改成严谨的一句话，保留样本量并说明因果限制。仅聊天回复，不写文件、不联网。",
+    "time": "2026-12-30T00:51:28.580Z",
+    "count": 0,
+    "receipt": "",
+    "answer": "",
+    "log": "C:\\Users\\Administrator\\.workbuddy\\projects\\C-Users-Administrator-WorkBuddy-2026-12-30-08-51-23\\7bc974f5-d7b1-41dc-bfd3-bb9317bfc62f.jsonl",
+    "qaId": "QA-a27ad70f1b92fcf690efcdc3a8466043",
+    "expected": "80份，阅读时间和成绩正相关，不能推断因果",
+    "model": "待核验",
+    "result": "usage_limit_exceeded",
+    "attempt": 1
+  }
+]
