@@ -5,7 +5,9 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import sqlite3
+import ssl
 import subprocess
 import tempfile
 import sys
@@ -13,6 +15,7 @@ from types import SimpleNamespace
 import time
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError, URLError
 
 import launcher
 from wb_log_status import describe
@@ -21,7 +24,7 @@ from skillboard.auto import finalize
 from skillboard.evidence import extract, make_report
 from skillboard.integration import (Monitor, catalog, local_context, preflight, read,
                                     review_data, write)
-from skillboard.reporter import Client, Rejected
+from skillboard.reporter import Client, Rejected, ServiceError
 
 SOURCE=Path(__file__).resolve().parent
 
@@ -172,6 +175,95 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(read(self.root/'batch.json'),self.batch)
         for f in files:
             self.assertEqual(f.read_bytes(),b'previous')
+
+    def test_check_start_is_non_destructive_and_never_runs_workbuddy(self):
+        files=[self.root/n for n in (*TEXT_OUTPUTS,*JSON_OUTPUTS,'WB-active.json','batch.json','config.json')]
+        (self.root/'run.log').write_bytes(b'previous')
+        (self.root/'WB.stop').touch()
+        before=[f.read_bytes() for f in files]
+        rc,msg,api,runner=self.launch_for_check('--check-start',online=True)
+        self.assertEqual(rc,0,msg)
+        self.assertIn('启动自检通过',msg)
+        api.assert_called_once_with('ping',{})
+        runner.assert_not_called()
+        self.assertTrue((self.root/'WB.stop').exists())
+        self.assertEqual([f.read_bytes() for f in files],before)
+
+    def test_io_errors_name_safe_target_and_stop_before_reset(self):
+        (self.root/'run.log').write_bytes(b'previous')
+        with patch.object(launcher,'check_outputs',side_effect=PermissionError(
+                13,self.cfg['SB_KEY'],str(self.root/'WB700-live.csv'))):
+            rc,msg,_,runner=self.launch_for_check(online=True)
+        self.assertEqual(rc,1)
+        self.assertIn('WB700-live.csv',msg)
+        self.assertIn('访问被拒绝',msg)
+        self.assertNotIn(str(self.root),msg)
+        runner.assert_not_called()
+        self.assertEqual((self.root/'run.log').read_bytes(),b'previous')
+        self.assertEqual(read(self.root/'batch.json'),self.batch)
+        self.assertIn('空间不足',launcher.io_hint(OSError(28,'private')))
+
+    def test_ping_recovers_from_service_outage_and_timeout_only(self):
+        client=Client(self.cfg,self.home)
+        self.addCleanup(client.db.close)
+        response=io.BytesIO(json.dumps({'agent':self.cfg['SB_AGENT']}).encode())
+        error=HTTPError('https://example.invalid',503,'private',{'Retry-After':'3'},None)
+        output=io.StringIO()
+        with patch('skillboard.reporter.build_opener') as op, patch('skillboard.reporter.time.sleep') as sleep, \
+                redirect_stdout(output):
+            op.return_value.open.side_effect=[URLError(TimeoutError(self.cfg['SB_KEY'])),error,response]
+            self.assertEqual(client.ping(),self.cfg['SB_AGENT'])
+            self.assertEqual([x.args[0] for x in sleep.call_args_list],[1,3])
+            self.assertEqual(op.return_value.open.call_count,3)
+            self.assertTrue(all(x.args[0].full_url.endswith('/ping') for x in op.return_value.open.call_args_list))
+            self.assertIn('超时',output.getvalue())
+            self.assertIn('503',output.getvalue())
+            self.assertNotIn(self.cfg['SB_KEY'],output.getvalue())
+            op.return_value.open.side_effect=TimeoutError('uncertain')
+            with self.assertRaisesRegex(ServiceError,'超时'):
+                client.call('report',{'id':'test'})
+            self.assertEqual(op.return_value.open.call_count,4)
+
+    def test_dns_failure_stops_after_three_checks_and_never_discloses_key(self):
+        client=Client(self.cfg,self.home)
+        self.addCleanup(client.db.close)
+        with patch('skillboard.reporter.build_opener') as op, patch('skillboard.reporter.time.sleep') as sleep:
+            op.return_value.open.side_effect=URLError(socket.gaierror(11001,self.cfg['SB_KEY']))
+            with self.assertRaisesRegex(ServiceError,'DNS') as caught:
+                client.ping()
+            self.assertNotIn(self.cfg['SB_KEY'],str(caught.exception))
+            self.assertEqual(op.return_value.open.call_count,3)
+            self.assertEqual(sleep.call_count,2)
+        with patch.object(Client,'ping',side_effect=caught.exception):
+            rc,msg,_,runner=self.launch_for_check()
+        self.assertEqual(rc,1)
+        self.assertIn('SkillBoard 身份检查失败',msg)
+        self.assertIn('DNS',msg)
+        self.assertIn('原批次未清空',msg)
+        runner.assert_not_called()
+        self.assertEqual(read(self.root/'batch.json'),self.batch)
+
+    def test_permanent_ping_errors_are_not_retried(self):
+        client=Client(self.cfg,self.home)
+        self.addCleanup(client.db.close)
+        private=self.cfg['SB_KEY']
+        cases=[
+            (URLError(ssl.SSLCertVerificationError(private)),ServiceError,'证书'),
+            (HTTPError('https://example.invalid',401,private,{},None),Rejected,'401'),
+            (HTTPError('https://example.invalid',429,private,{'Retry-After':'120'},None),ServiceError,'429'),
+            (io.BytesIO(private.encode()),ServiceError,'JSON'),
+            (io.BytesIO(b'{"ok":false}'),ServiceError,'有效回执'),
+            (io.BytesIO(b'{"agent":"other"}'),Rejected,'身份不符'),
+        ]
+        for reply,kind,hint in cases:
+            with self.subTest(hint=hint),patch('skillboard.reporter.build_opener') as op, \
+                    patch('skillboard.reporter.time.sleep') as sleep:
+                op.return_value.open.side_effect=[reply]
+                with self.assertRaisesRegex(kind,hint) as caught:
+                    client.ping()
+                self.assertNotIn(private,str(caught.exception))
+                sleep.assert_not_called()
+                op.return_value.open.assert_called_once()
 
     def test_offline_check_and_fresh_start_ignore_damaged_old_batch(self):
         (self.root/'batch.json').write_bytes(b'{')

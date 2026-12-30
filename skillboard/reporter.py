@@ -1,7 +1,11 @@
 """SkillBoard client adapted from the supplied package. Queue survives batch resets."""
 import hashlib
+from http.client import HTTPException
 import json
+import socket
 import sqlite3
+import ssl
+import time
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import build_opener, Request, HTTPRedirectHandler
@@ -16,6 +20,35 @@ class NoRedirect(HTTPRedirectHandler):
 
 class Rejected(Exception):
     pass
+
+
+class ServiceError(OSError):
+    """Only fixed diagnostic text and numeric codes may reach the console."""
+    def __init__(self, message, *, transient=False, retry_after=0):
+        super().__init__("SkillBoard "+message)
+        self.transient=transient
+        self.retry_after=retry_after
+
+
+def connection_error(exc):
+    cause=exc.reason if isinstance(exc,URLError) else exc
+    code=getattr(cause,'winerror',None) or getattr(cause,'errno',None)
+    if isinstance(cause,ssl.SSLCertVerificationError):
+        return ServiceError("HTTPS 证书验证失败，请核对系统日期时间、证书及代理设置。")
+    if isinstance(cause,ssl.SSLError):
+        return ServiceError("HTTPS 握手失败，请检查系统代理和网络。")
+    if isinstance(cause,socket.gaierror) or code in (11001,11002,11004):
+        return ServiceError("域名解析失败，请检查 DNS 和代理地址。",transient=True)
+    if isinstance(cause,TimeoutError) or code==10060:
+        return ServiceError("连接或读取超时，请检查网络和系统代理。",transient=True)
+    if isinstance(cause,ConnectionRefusedError) or code==10061:
+        return ServiceError("连接被拒绝，请检查代理端口和服务可用性。",transient=True)
+    if isinstance(cause,ConnectionResetError) or code==10054:
+        return ServiceError("连接被重置，请检查网络和代理。",transient=True)
+    if "Tunnel connection failed" in str(cause):
+        return ServiceError("代理隧道连接失败，请检查代理地址和认证。")
+    suffix=f"（错误码 {code}）" if isinstance(code,int) else ""
+    return ServiceError("连接中断"+suffix+"，请检查网络或稍后再试。",transient=True)
 
 
 def identity(config, optional=False):
@@ -60,30 +93,57 @@ class Client:
                         headers={"Content-Type":"application/json","Authorization":"Bearer "+self.key})
         try:
             with build_opener(NoRedirect).open(request,timeout=10) as response:
-                result=json.load(response)
+                try:
+                    result=json.load(response)
+                except ValueError:
+                    raise ServiceError("返回内容不是有效 JSON，请检查网络登录页、代理或服务状态。") from None
                 if not isinstance(result,dict) or result.get("ok") is False or result.get("error"):
-                    raise OSError("无有效回执")
+                    raise ServiceError("服务未返回有效回执，请核对执行端配置和服务状态。")
                 if op=="report":
                     self.validate_ack(data,result)
                 return result
         except HTTPError as exc:
             if exc.code>=500 or exc.code in (408,429):
-                raise OSError("服务暂时不可用") from None
+                wait=(exc.headers or {}).get("Retry-After","").strip()
+                # Do not loop on long or date-based server cooldowns.
+                delay=int(wait) if wait.isascii() and wait.isdecimal() and len(wait)<=3 else None
+                retry=not wait or (delay is not None and delay<=10)
+                hint="请求过于频繁" if exc.code==429 else "服务暂时不可用"
+                raise ServiceError(f"HTTP {exc.code}，{hint}，请稍后再试。",
+                                   transient=retry,retry_after=delay or 0) from None
+            if exc.code in (401,403):
+                raise Rejected(f"HTTP {exc.code}，请核对本机 SB_AGENT 和 SB_KEY 是否配套且有效。") from None
             raise Rejected("HTTP "+str(exc.code)) from None
-        except (URLError,ValueError,UnicodeError):
-            raise OSError("连接或响应异常") from None
+        except ServiceError:
+            raise
+        except ValueError:
+            raise ServiceError("连接参数无效，请检查系统代理设置。") from None
+        except (OSError,HTTPException) as exc:
+            raise connection_error(exc) from None
 
     @staticmethod
     def validate_ack(data,result):
         if (not isinstance(result,dict) or result.get("id")!=data["id"] or
                 type(result.get("duplicate")) is not bool or
                 ("n" in result and (type(result["n"]) is not int or result["n"]!=data.get("n")))):
-            raise OSError("无有效上报回执")
+            raise ServiceError("无有效上报回执")
 
     def ping(self):
-        if self.call("ping",{}).get("agent")!=self.agent:
-            raise Rejected("SB_AGENT 与服务端身份不符，未发送报告")
-        return self.agent
+        # Only the read-only identity probe may be repeated. A report may
+        # already have reached the service even when its response is lost.
+        for attempt in range(1,4):
+            try:
+                result=self.call("ping",{})
+            except ServiceError as exc:
+                if not exc.transient or attempt==3:
+                    raise
+                delay=max(2**(attempt-1),exc.retry_after)
+                print(f"身份检查第 {attempt}/3 次失败，{exc} {delay} 秒后重试。",flush=True)
+                time.sleep(delay)
+                continue
+            if result.get("agent")!=self.agent:
+                raise Rejected("SB_AGENT 与服务端身份不符，未发送报告")
+            return self.agent
 
     def status(self):
         pending=self.db.execute("SELECT count(*) FROM queue").fetchone()[0]

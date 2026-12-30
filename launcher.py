@@ -1,5 +1,6 @@
 """Exclusive, clean start. Keep WorkBuddy source logs and the delivery queue intact."""
 import contextlib
+import errno
 from pathlib import Path
 import os
 import re
@@ -14,7 +15,7 @@ import uuid
 from skillboard.integration import read, write, preflight, machine, Monitor, validate_skills
 from skillboard.auto import finalize
 from board import scan, snapshot_of
-from skillboard.reporter import identity, Rejected
+from skillboard.reporter import identity, Rejected, ServiceError
 
 ROOT=Path(__file__).resolve().parent
 TEXT_OUTPUTS=('run.log','five-test.log','WB700-live.csv','进度.md','SB.log')
@@ -25,7 +26,7 @@ JSON_OUTPUTS={
 }
 
 
-def reset(root,agent=None,home=None):
+def check_outputs(root):
     # Only explicit project files. Reject links and directories before touching any file.
     root=root.resolve()
     targets=[root/n for n in (*TEXT_OUTPUTS,*JSON_OUTPUTS,'WB-active.json','WB.stop','batch.json')]
@@ -40,10 +41,15 @@ def reset(root,agent=None,home=None):
         if (path.is_symlink() or path.resolve().parent!=root or
                 (path.exists() and (not path.is_file() or path.stat().st_nlink!=1))):
             raise ValueError('拒绝清理链接或非普通文件 '+path.name)
-    for path in targets:
+    for path in targets+generated:
         if path.is_file():
             with path.open('r+b'):
                 pass
+    return generated
+
+
+def reset(root,agent=None,home=None):
+    generated=check_outputs(root)
     for report in generated:
         report.unlink()
     for name in TEXT_OUTPUTS:
@@ -77,9 +83,33 @@ def close_batch(root, config, batch, reason, skills):
         monitor.close()
 
 
+def io_hint(exc):
+    # Avoid echoing request data, proxy credentials or arbitrary local paths.
+    code=getattr(exc,'winerror',None)
+    name=Path(exc.filename2 or exc.filename or '').name
+    allowed=(*TEXT_OUTPUTS,*JSON_OUTPUTS,'WB-active.json','WB.stop','batch.json','config.json','skills.json','.skillboard')
+    target='文件 '+name+'。' if name in allowed else ''
+    if code in (32,33):
+        hint='文件被占用，请关闭相关程序后重试。'
+    elif isinstance(exc,PermissionError) or code==5:
+        hint='访问被拒绝，请检查写入权限，并关闭可能占用文件的 Excel 等程序。'
+    elif exc.errno==errno.ENOSPC or code==112:
+        hint='磁盘空间不足，请清理空间后重试。'
+    elif isinstance(exc,FileNotFoundError):
+        hint='找不到文件或目录，请检查工程是否完整。'
+    else:
+        hint='请运行 check-start.bat 单独复查启动步骤。'
+    detail=f'WinError {code}' if code is not None else f'errno {exc.errno}' if exc.errno else type(exc).__name__
+    return target+hint+'（'+detail+'）'
+
+
 def main():
     os.chdir(ROOT)
     check_only='--check-config' in sys.argv
+    check_start='--check-start' in sys.argv
+    if check_start and any(arg!='--check-start' for arg in sys.argv[1:]):
+        print('启动自检不能与其他操作同时运行。')
+        return 1
     if not check_only:
         import win32event,win32api
         lock=win32event.CreateMutex(None,False,r'Local\WB700Runner')
@@ -88,6 +118,7 @@ def main():
             return 1
     finish_only='--finish' in sys.argv
     resume='--resume' in sys.argv or finish_only
+    stage='读取本机配置'
     try:
         config=read(ROOT/'config.json')
         if not isinstance(config,dict):
@@ -113,6 +144,7 @@ def main():
         auth=identity(config,optional=True)
         use_board=bool(auth)
         if resume:
+            stage='读取原批次'
             if not (ROOT/'batch.json').is_file():
                 raise ValueError('没有旧批次，请运行 start.bat')
             batch=read(ROOT/'batch.json')
@@ -123,13 +155,16 @@ def main():
                 raise ValueError('此批次与当前设备身份不同。不要切换身份续跑。')
             use_board=bool(board)
         # Parse here first so syntax errors include a location without printing input.
+        stage='读取技能配置'
         skills=read(ROOT/'skills.json')
         preview=['node','WB700.cjs','--check-skills']
         if not resume:
             preview.append('--fresh')
+        stage='启动 Node.js 技能检查'
         if subprocess.run(preview,cwd=ROOT).returncode:
             return 1
         if check_only:
+            stage='离线核对已安装技能'
             if use_board:
                 if config.get('allowPaid') is not False:
                     raise ValueError('使用 SkillBoard 时请设置 allowPaid 为 false')
@@ -141,30 +176,50 @@ def main():
                 raise ValueError('本批次仅限本地测试，不可填报。')
             print('只核对当前批次。达到条件时提交有效证据，不创建 WorkBuddy 任务。')
         elif use_board:
+            stage='检查 SkillBoard 和本机填报队列'
+            print('正在核对已安装技能、SkillBoard 身份及本机队列。',flush=True)
             preflight(ROOT,config,Path.home())
         else:
             print('此批次仅用于本地测试，无 SkillBoard 填报。')
         if not resume:
+            stage='复查配置'
             if read(ROOT/'config.json')!=config or read(ROOT/'skills.json')!=skills:
                 raise ValueError('检查期间配置已改变，未清空旧批次，请重新启动。')
+            stage='检查报表、日志及批次文件'
+            if check_start:
+                check_outputs(ROOT)
+                print('启动自检通过。未清空记录、未新建批次、未发送任务或提交报告。')
+                return 0
+            stage='清理旧输出并创建批次'
             batch=reset(ROOT,auth[0] if auth else None)
             print('已清空本工程上轮结果和日志，创建新批次 '+batch['tag']+'。')
+        if resume and not finish_only:
+            stage='清除原批次停止标记'
+            (ROOT/'WB.stop').unlink(missing_ok=True)
+        stage='打开运行日志'
+        log_file=(ROOT/'run.log').open('a',encoding='utf8',buffering=1)
     except (ValueError,OSError,Rejected,sqlite3.Error,KeyError,TypeError) as exc:
-        if type(exc) in (ValueError,Rejected):
-            print(('检查失败，' if check_only else '未启动，')+str(exc))
-        elif isinstance(exc,FileNotFoundError) and not exc.filename:
-            print('未找到 node 命令，请检查 Node.js 是否已安装并加入 PATH。')
+        prefix='检查失败，' if check_only or check_start else '未启动，'
+        if isinstance(exc,ServiceError):
+            print(prefix+'SkillBoard 身份检查失败。'+str(exc)+' 原批次未清空。可运行 check-skillboard.bat 复查。')
+        elif type(exc) in (ValueError,Rejected):
+            print(prefix+str(exc))
+        elif isinstance(exc,FileNotFoundError) and stage=='启动 Node.js 技能检查':
+            print(prefix+'未找到 node 命令，请检查 Node.js 是否已安装并加入 PATH。')
+        elif isinstance(exc,sqlite3.Error):
+            print(prefix+stage+'失败，请检查用户目录下 .skillboard 的权限和数据库占用情况。',
+                  getattr(exc,'sqlite_errorname','SQLite'))
+        elif isinstance(exc,OSError):
+            print(prefix+stage+'失败。'+io_hint(exc))
         else:
-            print('未启动，请检查配置格式、网络、日志目录或关闭占用报表的程序。',type(exc).__name__)
+            print(prefix+stage+'失败，请核对本机文件格式。',type(exc).__name__)
         return 1
     if not finish_only:
-        if resume:
-            (ROOT/'WB.stop').unlink(missing_ok=True)
         print('请保持 WorkBuddy 在前台。执行详情见 run.log。',flush=True)
     result=0
     reason=None
     summary=''
-    with (ROOT/'run.log').open('a',encoding='utf8',buffering=1) as log:
+    with log_file as log:
         with contextlib.redirect_stdout(log),contextlib.redirect_stderr(log):
             try:
                 if finish_only:

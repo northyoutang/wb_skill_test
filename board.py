@@ -10,7 +10,7 @@ from collections import Counter
 
 from skillboard.evidence import check, make_report
 from skillboard.integration import Monitor, read, write, review_data, catalog, validate_skills
-from skillboard.reporter import Client, Rejected
+from skillboard.reporter import Client, Rejected, ServiceError
 
 ROOT=Path(__file__).resolve().parent
 
@@ -178,6 +178,6 @@ if __name__=='__main__':
     except KeyboardInterrupt:
         sys.exit(130)
     except (ValueError,Rejected,KeyError,TypeError,OSError,sqlite3.Error,StopIteration) as exc:
-        print(str(exc) if type(exc) in (ValueError,Rejected) else
+        print(str(exc) if type(exc) in (ValueError,Rejected,ServiceError) else
               '未完成。请检查配置、网络或本地队列。错误类型 '+type(exc).__name__)
         sys.exit(1)
