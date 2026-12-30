@@ -106,6 +106,138 @@ class DispatchTests(unittest.TestCase):
             self.task()
         self.assertEqual((self.buddy.menus, self.buddy.selected, self.buddy.sent), (1,0,2))
 
+    def test_resume_existing_draft_preserves_text_and_checks_model(self):
+        job = dict(self.buddy.job, prompt="【QA-" + "a"*32 + "】【CXA-001】0123456789abcdef 问题正文")
+        self.buddy.model = "Hy4.1 flash"
+        original = job["name"] + "\u200b\xa0\ufffc " + job["prompt"].replace(" ", "\xa0")
+        self.buddy.text = original
+        self.ui.type_text = self.fail
+        self.assertFalse(self.ui.prepare(job, []))
+        reserve = Mock()
+        self.ui.send(job, reserve)
+        reserve.assert_called_once()
+        self.assertEqual((self.buddy.text, self.buddy.menus, self.buddy.sent), (original, 1, 1))
+
+    def test_resume_rejects_a_different_batch_or_question(self):
+        job = self.buddy.job
+        for other in (job["prompt"] + "extra", job["prompt"].replace("001", "002")):
+            self.buddy.text = job["name"] + " " + other
+            self.assertFalse(self.ui._same_draft(self.buddy.read(), job))
+
+    def test_stale_editor_and_button_delayed_more_than_four_seconds(self):
+        job = self.buddy.job
+        self.ui.prepare(job, [])
+        self.ui.editor.GetValuePattern = Mock(side_effect=OSError("replaced"))
+        now = [0.0]
+        def refreshed():
+            page = self.buddy.read()
+            page["ButtonControl"].remove(page["ButtonControl"][-1])
+            hidden = item("发送", self.fail)
+            hidden.IsOffscreen = True
+            active = item("发送消息 (Enter)", self.buddy.send)
+            active.IsEnabled = now[0] >= 5
+            page["ButtonControl"] += [(hidden.Name, hidden), (active.Name, active)]
+            return page
+        self.ui.reader = SimpleNamespace(read=refreshed)
+        reserve = Mock()
+        with patch("wb_dispatch.time.monotonic", side_effect=lambda: now[0]), \
+                patch("wb_dispatch.time.sleep", side_effect=lambda t: now.__setitem__(0, now[0]+t)):
+            self.ui.send(job, reserve)
+        self.assertGreaterEqual(now[0], 5)
+        reserve.assert_called_once()
+        self.assertEqual(self.buddy.sent, 1)
+
+    def test_rich_editor_body_and_send_tooltip(self):
+        job = self.buddy.job
+        self.ui.prepare(job, [])
+        page = self.buddy.read()
+        editor = page["EditControl"][0][1]
+        editor.GetValuePattern = lambda: SimpleNamespace(Value=job["name"], IsReadOnly=False)
+        editor.GetTextPattern = lambda: SimpleNamespace(
+            DocumentRange=SimpleNamespace(GetText=lambda n: "\ufffc " + job["prompt"]))
+        icon = item("", self.buddy.send)
+        icon.HelpText = "发送（Enter）"
+        page["ButtonControl"][-1] = ("", icon)
+        self.ui.reader = SimpleNamespace(read=lambda: page)
+        self.ui.send(job, lambda: None)
+        self.assertEqual(self.buddy.sent, 1)
+
+    def test_specific_send_diagnostics_never_click_or_disclose_draft(self):
+        job = self.buddy.job
+        self.ui.prepare(job, [])
+        for failure, reason in (("text", "首处差异"), ("chip", "技能标签=未识别"),
+                                ("hidden", "发送按钮=不可见"), ("disabled", "发送按钮=未启用"),
+                                ("duplicate", "多个可用按钮"), ("unrelated", "发送按钮=未识别")):
+            with self.subTest(failure=failure), patch("wb_dispatch.SEND_TIMEOUT", 0):
+                page = self.buddy.read()
+                buttons = page["ButtonControl"]
+                if failure == "text":
+                    editor = page["EditControl"][0][1]
+                    editor.GetValuePattern = lambda: SimpleNamespace(
+                        Value=job["name"] + "private-content", IsReadOnly=False)
+                    editor.GetTextPattern = self.fail
+                if failure == "chip":
+                    buttons[:] = [p for p in buttons if p[0] != job["name"]]
+                if failure == "hidden":
+                    buttons[-1][1].IsOffscreen = True
+                if failure == "disabled":
+                    buttons[-1][1].IsEnabled = False
+                if failure == "duplicate":
+                    buttons.append(("发送", item("发送", self.fail)))
+                if failure == "unrelated":
+                    buttons[-1] = ("发送反馈", item("发送反馈", self.fail))
+                self.ui.reader = SimpleNamespace(read=lambda: page)
+                with self.assertRaisesRegex(RuntimeError, reason) as caught:
+                    self.ui.send(job, self.fail)
+                self.assertNotIn("private-content", str(caught.exception))
+                self.assertNotIn(job["prompt"], str(caught.exception))
+        self.assertEqual(self.buddy.sent, 0)
+
+    def test_send_click_failure_never_retries_after_reserving(self):
+        job = self.buddy.job
+        self.ui.prepare(job, [])
+        page = self.buddy.read()
+        click = Mock(side_effect=OSError("unknown click outcome"))
+        page["ButtonControl"][-1][1].Click = click
+        self.ui.reader = SimpleNamespace(read=lambda: page)
+        reserve = Mock()
+        with self.assertRaises(OSError):
+            self.ui.send(job, reserve)
+        reserve.assert_called_once()
+        click.assert_called_once()
+
+    def test_virtual_display_requires_same_control_at_button_center(self):
+        job = self.buddy.job
+        self.ui.prepare(job, [])
+        self.ui.window = item("WorkBuddy")
+        page = self.buddy.read()
+        button = page["ButtonControl"][-1][1]
+        button.IsOffscreen = True
+        self.ui.reader = SimpleNamespace(read=lambda: page)
+        icon = SimpleNamespace(GetParentControl=lambda: button)
+        overlay = SimpleNamespace(GetParentControl=lambda: None)
+        with patch("wb_dispatch.SEND_TIMEOUT", 0), \
+                patch.object(u, "ControlsAreSame", side_effect=lambda a, b: a is b), \
+                patch.object(u, "ControlFromPoint", return_value=overlay) as hit:
+            with self.assertRaisesRegex(RuntimeError, "不可见"):
+                self.ui.send(job, self.fail)
+            self.assertEqual(self.buddy.sent, 0)
+            hit.return_value = icon
+            self.ui.send(job, lambda: None)
+            self.assertEqual(self.buddy.sent, 1)
+
+    def test_outside_window_is_rejected_even_if_reported_visible(self):
+        job = self.buddy.job
+        self.ui.prepare(job, [])
+        self.ui.window = item("WorkBuddy")
+        page = self.buddy.read()
+        page["ButtonControl"][-1][1].BoundingRectangle = u.Rect(500, 500, 520, 520)
+        self.ui.reader = SimpleNamespace(read=lambda: page)
+        with patch("wb_dispatch.SEND_TIMEOUT", 0):
+            with self.assertRaisesRegex(RuntimeError, "不可见"):
+                self.ui.send(job, self.fail)
+        self.assertEqual(self.buddy.sent, 0)
+
     def test_never_send_changed_model_or_exhausted_free_quota(self):
         self.task()
         self.ui.prepare(self.buddy.job, [])

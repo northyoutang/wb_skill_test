@@ -15,6 +15,93 @@ MODEL_PREFIX = "Select model:"
 AUTO_MODES = {"快速", "均衡", "极致", "自动", "Auto"}
 NO_FREE = re.compile(r"免费(?:额度|次数)(?:已经|已)?(?:用尽|用完|耗尽|不足|超出频率限制|达到上限)|已达免费上限")
 INVISIBLE = str.maketrans("", "", "\ufeff\u200b\u2060\n\r")
+SEND_TIMEOUT = 12
+SEND_LABEL = re.compile(
+    r"(?:发送(?:消息)?|send(?: message)?)"
+    r"(?:\s*(?:[(（\[]\s*)?(?:ctrl\s*\+\s*)?(?:enter|回车)(?:\s*[)）\]])?)?", re.I)
+
+
+def display_text(value):
+    # Chromium can expose NBSP instead of regular spaces in a rich editor.
+    return (value or "").translate(INVISIBLE).replace("\xa0", " ").replace("\u202f", " ")
+
+
+def prompt_body(value, name):
+    # The selected skill is independently verified as an actual UI chip.
+    # Its accessible representation can be its name, an object, or nothing.
+    text = display_text(value).strip(" \u3000\ufffc")
+    if text.startswith(name):
+        text = text[len(name):]
+    return text.strip(" \u3000\ufffc")
+
+
+def draft_value(edit, name, *, include_body):
+    pattern = edit.GetValuePattern()
+    if not pattern or pattern.IsReadOnly:
+        raise LookupError("输入框尚不可读写")
+    value = display_text(pattern.Value)
+    # Some rich editors expose only the chip in ValuePattern. Never use
+    # TextPattern to override a nonempty, conflicting question.
+    if include_body and not prompt_body(value, name):
+        get_text = getattr(edit, "GetTextPattern", None)
+        text = get_text() if get_text else None
+        if text:
+            value = display_text(text.DocumentRange.GetText(-1))
+    return value
+
+
+def visible(control, window=None):
+    box = control.BoundingRectangle
+    if box.width() <= 0 or box.height() <= 0:
+        return False
+    if window is None:
+        return not control.IsOffscreen
+    x, y = (box.left + box.right) // 2, (box.top + box.bottom) // 2
+    frame = window.BoundingRectangle
+    if not (frame.left <= x < frame.right and frame.top <= y < frame.bottom):
+        return False
+    if not control.IsOffscreen:
+        return True
+    # A virtual display can have stale accessibility visibility information.
+    # Resolve the center to the same element or its child. Never click by
+    # screen position or accept a different window sitting over the editor.
+    hit = u.ControlFromPoint(x, y)
+    for _ in range(4):
+        if hit is None:
+            break
+        if u.ControlsAreSame(hit, control):
+            return True
+        hit = hit.GetParentControl()
+    return False
+
+
+def skill_chip(page, name, window):
+    return next((obj for label, obj in page["ButtonControl"]
+                 if display_text(label).strip() == name and visible(obj, window)), None)
+
+
+def send_label(label, control):
+    label = display_text(label).strip()
+    if not label:  # Some Chromium builds put the icon's tooltip in HelpText.
+        label = display_text(getattr(control, "HelpText", "")).strip()
+    return bool(SEND_LABEL.fullmatch(label))
+
+
+def send_button(page, window):
+    candidates = [obj for label, obj in page["ButtonControl"] if label and send_label(label, obj)]
+    if not candidates:
+        candidates = [obj for label, obj in page["ButtonControl"] if not label and send_label(label, obj)]
+    if not candidates:
+        return None, "未识别"
+    shown = [obj for obj in candidates if visible(obj, window)]
+    if not shown:
+        return None, "不可见"
+    enabled = [obj for obj in shown if obj.IsEnabled]
+    if not enabled:
+        return None, "未启用"
+    if len(enabled) != 1:
+        return None, "存在多个可用按钮"
+    return enabled[0], "可用"
 
 
 def literal_input(text, send_input=None):
@@ -138,7 +225,10 @@ class TaskUI:
         literal_input(text)
 
     def value(self):
-        return self.editor.GetValuePattern().Value.translate(INVISIBLE)
+        pattern = self.editor.GetValuePattern()
+        if not pattern or pattern.IsReadOnly:
+            raise LookupError("输入框尚不可读写")
+        return display_text(pattern.Value)
 
     def wait(self, probe, timeout, reason):
         end = time.monotonic() + timeout
@@ -151,7 +241,7 @@ class TaskUI:
             except (LookupError, COMError, OSError):
                 pass  # stale element while Chromium replaces a panel
             if time.monotonic() >= end:
-                raise RuntimeError(reason)
+                raise RuntimeError(reason() if callable(reason) else reason)
             time.sleep(.06)
 
     def blank_page(self):
@@ -258,7 +348,7 @@ class TaskUI:
             self.blank_page()
         return True  # paid reservation, not an estimated price
 
-    def choose(self, page, rows):
+    def choose(self, page, rows, *, draft=False):
         offered = credit_button(page) is not None
         reset = (panel_reset(page) if offered else None) or self.quota_until
         if reset and time.time() >= reset:
@@ -271,11 +361,12 @@ class TaskUI:
                     if model_button(fresh) and credit_button(fresh) is None and not blocked(fresh):
                         return fresh
                 page = self.wait(refreshed_editor, 4, "已到重置时间，旧积分面板仍未消失，未点击。")
-                page = self.blank_page()
+                if not draft:
+                    page = self.blank_page()
             self.quota_until = None
         current, button = model_button(page)
         if credit_button(page) is not None:
-            return self._enable_new_turn(page, rows)
+            return self._enable_new_turn(page, rows, draft=draft)
         if current == self.free_button and not blocked(page):
             info("复用免费模型", current)
             self.selected = current
@@ -346,7 +437,8 @@ class TaskUI:
             self.free_button = self.selected
         info("已核对模型", label)
         # Opening the menu may have replaced the edit control.
-        self.blank_page()
+        if not draft:
+            self.blank_page()
         return rate
 
     def select_skill(self, name):
@@ -367,13 +459,58 @@ class TaskUI:
         self.click(item)
 
         def selected():
-            return (self.value().strip() == name and
-                    find(self.page(), "ButtonControl", name) is not None)
-        self.wait(selected, 4, "未确认选中技能「" + name + "」，未发送。")
+            page = self.page()
+            if skill_chip(page, name, self.window) is None:
+                return False
+            return self._match_editor(page, name, "")[0] is not None
+        self.wait(selected, 8, "未确认选中技能「" + name + "」，未发送。")
+
+    def _match_editor(self, page, name, prompt):
+        """Bind only the unique editor containing the expected draft, never a search field."""
+        expected = display_text(prompt)
+        matches = []
+        observed = []
+        for _, edit in page["EditControl"]:
+            try:
+                if not visible(edit, self.window):
+                    continue
+                value = draft_value(edit, name, include_body=bool(prompt))
+                if not prompt and value.strip() != name:
+                    continue
+                body = prompt_body(value, name)
+                if body == expected:
+                    matches.append(edit)
+                else:
+                    diff = next((i for i, pair in enumerate(zip(body, expected))
+                                 if pair[0] != pair[1]), min(len(body), len(expected)))
+                    observed.append((diff, len(body)))
+            except (LookupError, COMError, OSError):
+                continue  # Chromium can replace individual controls during layout.
+        if len(matches) == 1:
+            self.editor = matches[0]
+            return self.editor, "完整"
+        if matches:
+            return None, "存在多个相同草稿"
+        if observed:
+            common, size = max(observed)
+            return None, f"不符(实读{size}字/预期{len(expected)}字，首处差异第{common+1}字)"
+        return None, "输入框不可读或不可见"
+
+    def _same_draft(self, page, job):
+        return (find(page, "ButtonControl", "创作文档") is not None and
+                skill_chip(page, job["name"], self.window) is not None and
+                self._match_editor(page, job["name"], job["prompt"])[0] is not None)
 
     def prepare(self, job, rows):
         info("start", job["id"], "attempt", job["attempt"])
         start = time.monotonic()
+        # A pre-send failure leaves no reservation. On resume a matching
+        # draft can be reused, but still requires model and send validation.
+        if self.last_sent is None:
+            page = self.page()
+            if model_button(page) and self._same_draft(page, job):
+                info(job["id"], "已核对本批次完整草稿，复用并重新检查模型")
+                return self.choose(page, rows, draft=True)
         tab = self.wait(lambda: find(self.page(), "TabItemControl", "新建任务"), 4, "找不到新建任务。")
         self.click(tab)
         self.last_sent = None
@@ -391,38 +528,61 @@ class TaskUI:
             self.select_skill(job["name"])
             self.click(self.editor)
             self.key("{Ctrl}{End}")
-            self.type_text(job["prompt"])
+            # Allow the editor to process longer Unicode input on slower PCs.
+            for offset in range(0, len(job["prompt"]), 48):
+                if offset:
+                    time.sleep(.04)
+                self.type_text(job["prompt"][offset:offset+48])
             if self.hy_credits and rate is not True and self.using_hy():
                 draft = self.page()
                 if credit_button(draft) is not None:
                     if any(not r["done"] for r in rows):
                         raise RuntimeError("积分面板延迟出现，仍有未结算任务，保留草稿并暂停。")
-                    self.wait(lambda: self.value() == job["name"] + job["prompt"], 3, "积分续用前无法核对问题。")
-                    rate = self._enable_new_turn(draft, rows, draft=True)
+                    def confirmed_draft():
+                        fresh = self.page()
+                        return fresh if self._same_draft(fresh, job) else None
+                    fresh = self.wait(confirmed_draft, SEND_TIMEOUT, "积分续用前无法核对问题和技能，未发送。")
+                    if credit_button(fresh) is not None:
+                        rate = self._enable_new_turn(fresh, rows, draft=True)
             info(job["id"], f"新建 {ready-start:.2f}s 模型 {chosen-ready:.2f}s 技能和输入 {time.monotonic()-chosen:.2f}s")
         return rate
 
     def send(self, job, reserve):
-        expected = job["name"] + job["prompt"]
+        status = "界面控件读取中断"
         def ready():
-            if self.value() != expected:
-                return None
+            nonlocal status
             page = self.page()
             current = model_button(page)
-            if not current or current[0] != self.selected:
+            if not current:
+                status = "模型按钮尚未出现"
+                return None
+            if current[0] != self.selected:
                 raise RuntimeError("模型在编辑期间发生变化，保留草稿，未发送。")
             if credit_button(page) is not None:
                 raise RuntimeError("积分面板在编辑期间出现，未确认价格，保留草稿，未发送。")
             if self.free_button and blocked(page):
                 raise RuntimeError("免费额度不足，保留草稿，未发送。")
-            if find(page, "ButtonControl", job["name"]) is None:
+            chip = skill_chip(page, job["name"], self.window)
+            edit, text_state = self._match_editor(page, job["name"], job["prompt"])
+            button, button_state = send_button(page, self.window)
+            status = (f"问题文本={text_state}，技能标签={'已确认' if chip else '未识别'}，"
+                      f"发送按钮={button_state}")
+            if edit is None or chip is None or button is None:
                 return None
-            button = find(page, "ButtonControl", "发送")
-            return button if button and button.IsEnabled and not button.IsOffscreen else None
-        button = self.wait(ready, 4, "任务文本、技能或发送按钮未确认，未发送。")
-        self.guard()
-        if self.value() != expected or button.Name != "发送":
-            raise RuntimeError("发送前控件发生变化，保留草稿，未发送。")
+            self.guard()
+            actual = draft_value(edit, job["name"], include_body=True)
+            if (prompt_body(actual, job["name"]) != display_text(job["prompt"])
+                    or display_text(chip.Name).strip() != job["name"] or not visible(chip, self.window)
+                    or current[1].Name != self.selected
+                    or not send_label(button.Name, button) or not visible(button, self.window) or not button.IsEnabled):
+                status = "点击前控件状态改变，重新核对"
+                return None
+            if button.IsOffscreen:
+                info(job["id"], "已通过窗口范围和控件命中复核发送按钮")
+            return button
+        button = self.wait(ready, SEND_TIMEOUT, lambda:
+            f"{job['id']} 发送前检查超时（{SEND_TIMEOUT}秒），{status}。已保留草稿，未发送。")
+        # No retry is allowed after this point, even if the click raises.
         reserve()
         button.Click(simulateMove=False, waitTime=.06)
         self.last_sent = (job["id"], job["attempt"])
