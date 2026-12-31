@@ -250,14 +250,29 @@ def _credit_visible(window, item, trusted_surface):
     return False
 
 
+def home_shortcut(page):
+    # 5.14.2 replaces the document shortcuts with recommendations after a
+    # skill is selected. Neither a chat mentioning "为你推荐" nor a tab alone
+    # identifies the new-task page.
+    buttons = page["ButtonControl"]
+    docs = [obj for name, obj in buttons if name == "创作文档"]
+    if len(docs) == 1:
+        return docs[0]
+    if any(name == "当前对话不再推荐" for name, _ in buttons):
+        labels = [obj for name, obj in page["TextControl"] if name == "为你推荐"]
+        if len(labels) == 1:
+            return labels[0]
+    return None
+
+
 def _composer_layout(editor, page):
     """5.14.2 can draw the placeholder without a UIA text node. Require
     the new-task shortcut above and the model selector under this editor."""
     model = model_button(page)
-    shortcuts = [obj for name, obj in page["ButtonControl"] if name == "创作文档"]
-    if not model or len(shortcuts) != 1:
+    shortcut = home_shortcut(page)
+    if not model or shortcut is None:
         return False
-    doc, button = shortcuts[0].BoundingRectangle, model[1].BoundingRectangle
+    doc, button = shortcut.BoundingRectangle, model[1].BoundingRectangle
     if any(box.width() <= 0 or box.height() <= 0 for box in (doc, button)):
         return False
     # Relative to the toolbar height, so scaled displays need no pixel offsets.
@@ -296,10 +311,10 @@ def clean_editor(window, diagnostic=None, *, page=None):
         ready = window.ButtonControl(Name="创作文档").Exists(0.4)
         frame = None
     else:
-        ready = any(name == "创作文档" for name, _ in page["ButtonControl"])
+        ready = home_shortcut(page) is not None
     if not ready:
         if diagnostic is not None:
-            diagnostic["reason"] = "未看到“创作文档”，请切换到新建任务页并关闭弹窗。"
+            diagnostic["reason"] = "未看到“创作文档”或推荐技能栏，请切换到新建任务页并关闭弹窗。"
         return None
     if page is None:
         controls = [item for item, _ in u.WalkControl(window, maxDepth=40)]

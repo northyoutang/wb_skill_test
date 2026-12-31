@@ -87,6 +87,41 @@ class Scheduler:
         info("submitting", key, "attempt", job["attempt"], "active",
              f"{len(self.active)}/{self.limit}")
 
+    def draft_job(self, snapshot):
+        """Only an explicitly requested, unacknowledged original send is eligible."""
+        if snapshot["tag"] != self.tag or len(self.active) != 1:
+            raise RuntimeError("批次不符或没有唯一待确认任务，未补发。")
+        key, state = next(iter(self.active.items()))
+        if (any(state.get(k) for k in ("ack", "continuing", "uiCredit", "draftRetry"))
+                or any(not r["done"] or r["id"] == key for r in snapshot["records"])):
+            raise RuntimeError("已有记录、补发登记或未结算的任务，未补发。")
+        job = next((j for j in snapshot["remaining"] if j["id"] == key), None)
+        if not job or job["attempt"] != 1 or state["attempt"] != 1:
+            raise RuntimeError("未找到对应的首次任务，未补发。")
+        marker = ("【"+job["qaId"]+"】" if job.get("qaId") else "")+"【"+key+"】"+self.tag+" "
+        if not job["prompt"].startswith(marker):
+            raise RuntimeError("草稿与批次不匹配，未补发。")
+        return job
+
+    def recover_draft(self, snapshot, refresh, ui):
+        job = self.draft_job(snapshot)
+        rate = ui.prepare_recovery(job, snapshot["records"])
+        latest = refresh()
+        if rate is None or self.draft_job(latest) != job:
+            raise RuntimeError("任务或计费状态变化，未补发。")
+        if spending(latest["records"]) >= self.budget:
+            raise RuntimeError("budget reached")
+        if rate:
+            check_paid(latest["records"], self.budget)
+        def reserve_retry():
+            key = job["id"]
+            self.active[key].update(draftRetry=True, paid=bool(rate))
+            self.started[key] = time.monotonic()
+            self.save()
+            info(key, "已登记原草稿补发，本编号仅限一次")
+        if not ui.send(job, reserve_retry, recovery=True):
+            raise RuntimeError("额度状态变化，未补发。")
+
     def pending_credit(self, snapshot):
         """Only the single reserved Hy turn can be waiting for the UI
         confirmation before WorkBuddy has written its first terminal event."""
@@ -181,8 +216,10 @@ class Scheduler:
                     if state.get("uiCredit"):
                         raise RuntimeError("积分续用已登记，尚无日志，为避免重复扣费已暂停 " + key +
                                            "。请运行 check-progress.bat 核对，勿重复点击。")
-                    raise RuntimeError("missing log " + key + "，未重新发送。请运行 check-progress.bat。"
-                                       "如有积分续用提示，打开原会话并让任务编号可见，运行 resume.bat。")
+                    hint = ("已登记补发，请核对会话和账单，勿重复发送。" if state.get("draftRetry") else
+                            "如有积分续用提示，请打开原会话运行 resume.bat。"
+                            "如完整草稿仍在新建任务页，请按使用说明核对后恢复。")
+                    raise RuntimeError("missing log " + key + "，未确认发送。请运行 check-progress.bat。" + hint)
                 awaiting = True
                 continue
             if state.get("continuing") and state["continuing"] == row.get("quotaToken"):
@@ -293,11 +330,19 @@ class Scheduler:
         check_stop()
 
 
-def run(config, limit, refresh, guard, online, prepare, send, check_stop=lambda: None, *, credit_ui=None):
+def run(config, limit, refresh, guard, online, prepare, send, check_stop=lambda: None, *,
+        credit_ui=None, retry_draft=False):
     check_stop()
     snapshot = refresh()
     scheduler = Scheduler(config, snapshot["tag"])
     try:
+        if retry_draft:
+            if limit <= 0 or not online():
+                raise RuntimeError("无法确认发送条件，未补发。")
+            guard()
+            scheduler.recover_draft(snapshot, refresh, credit_ui)
+            limit -= 1
+            snapshot = refresh()
         return dispatch(scheduler, limit, refresh, guard, online, prepare, send, snapshot, credit_ui)
     except CreditsExhausted as exc:
         info("WorkBuddy 积分不足，停止创建任务，等待在途任务结束，最多 60 秒。", str(exc))

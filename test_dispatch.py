@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from scheduler import Scheduler, dispatch
+from scheduler import Scheduler, dispatch, run
 from wb_dispatch import TaskUI, literal_input
 from wb_window import WindowReader, u
 
@@ -163,6 +163,72 @@ class DispatchTests(unittest.TestCase):
         for other in (job["prompt"] + "extra", job["prompt"].replace("001", "002")):
             self.buddy.text = job["name"] + " " + other
             self.assertFalse(self.ui._same_draft(self.buddy.read(), job))
+
+    def recommended_draft(self):
+        job = dict(self.buddy.job, qaId="QA-001", prompt="【QA-001】【CXA-001】batch 问题")
+        self.buddy.model = "Hy4.1 flash 消耗积分"
+        self.ui.hy_credits = True
+        self.buddy.text = job["name"] + " " + job["prompt"]
+        page = self.buddy.read()
+        page["ButtonControl"][0] = ("当前对话不再推荐", item("当前对话不再推荐"))
+        page["TextControl"].append(("为你推荐", item("为你推荐")))
+        self.ui.reader = SimpleNamespace(read=lambda: page)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        s = Scheduler(dict(self.ui.config, hy41UseCreditsOnLimit=True), "batch", Path(temp.name)/"state")
+        s.reserve(job, True, hy=True)
+        return job, s, dict(tag="batch", records=[], remaining=[job]), page
+
+    def test_recommended_draft_invokes_once_even_on_uncertain_result(self):
+        job, s, snap, page = self.recommended_draft()
+        button = page["ButtonControl"][-1][1]
+        def invoke(**kwargs):
+            self.assertTrue(Scheduler(self.ui.config, "batch", s.path).active[job["id"]]["draftRetry"])
+            return False
+        action = Mock(side_effect=invoke)
+        button.GetInvokePattern = lambda: SimpleNamespace(Invoke=action)
+        s.recover_draft(snap, lambda: snap, self.ui)
+        action.assert_called_once()
+        self.assertEqual(self.buddy.sent, 0)
+        with self.assertRaisesRegex(RuntimeError, "补发登记"):
+            Scheduler(self.ui.config, "batch", s.path).recover_draft(snap, self.fail, self.ui)
+
+    def test_recovery_rejects_late_log_wrong_draft_credit_and_expired_budget(self):
+        job, s, snap, page = self.recommended_draft()
+        for row in (dict(id=job["id"], done=True, credits=0), dict(id="B", done=True, credits=1900)):
+            with self.assertRaises(RuntimeError):
+                s.recover_draft(snap, lambda: dict(snap, records=[row]), self.ui)
+        for flag in ("ack", "uiCredit", "continuing"):
+            with patch.dict(s.active[job["id"]], {flag: True}), self.assertRaises(RuntimeError):
+                s.recover_draft(snap, self.fail, self.ui)
+        self.buddy.text += "有修改"
+        with self.assertRaisesRegex(RuntimeError, "完整草稿"):
+            s.recover_draft(snap, self.fail, self.ui)
+        self.buddy.text = job["name"] + " " + job["prompt"]
+        page["ButtonControl"].pop(0)
+        with self.assertRaisesRegex(RuntimeError, "完整草稿"):
+            s.recover_draft(snap, self.fail, self.ui)
+        self.assertEqual(self.buddy.sent, 0)
+
+    def test_recovered_draft_counts_towards_two_send_limit(self):
+        job, s, snap, _ = self.recommended_draft()
+        other = dict(job, id="CXB-001")
+        tail = dict(job, id="CXC-001")
+        def completed(j):
+            return dict(id=j["id"], attempt=1, credits=1, done=True, count=1, error="", answer="ok")
+        first = dict(snap, records=[completed(job)], remaining=[other, tail])
+        second = dict(snap, records=[completed(job), completed(other)], remaining=[tail])
+        refresh = Mock(side_effect=[snap, snap, first, second])
+        def send(j, reserve):
+            self.assertEqual(j, other)
+            reserve()
+            self.buddy.send()
+        with patch("scheduler.Scheduler", return_value=s), patch("scheduler.time.sleep"):
+            result = run(self.ui.config, 2, refresh, lambda:None, lambda:True, lambda *_:True,
+                         send, credit_ui=self.ui, retry_draft=True)
+        self.assertIsNone(result)
+        self.assertEqual(self.buddy.sent, 2)
+        self.assertFalse(s.active)
 
     def test_stale_editor_and_button_delayed_more_than_four_seconds(self):
         job = self.buddy.job

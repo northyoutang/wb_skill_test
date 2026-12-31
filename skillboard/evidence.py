@@ -60,8 +60,26 @@ def task_events(events,users):
     return later[cut+1:]
 
 
+def attached_clock(event, parent):
+    """Match only WorkBuddy's linked time context, as in WB700.cjs."""
+    p=event.get('providerData') or {}
+    request=(parent.get('providerData') or {}).get('conversationRequestId')
+    content=event.get('content') or []
+    return (event.get('type')=='message' and event.get('role')=='user'
+            and parent.get('role')=='user' and parent.get('id') and parent.get('sessionId')
+            and event.get('sessionId')==parent['sessionId'] and event.get('parentId')==parent['id']
+            and request and p.get('conversationRequestId')==request and p.get('isMeta') is True
+            and p.get('startsNewUserRequest') is False and p.get('__codebuddyAttachedContext') is True
+            and p.get('__codebuddyPromptContextFor')==parent['id']
+            and (p.get('rawUsage') or {}).get('credit') is None
+            and len(content)==1 and content[0].get('type')=='input_text'
+            and re.fullmatch(r'<system-reminder>\s*<additional-data>\s*<current_time>[^<>]+</current_time>'
+                             r'\s*</additional-data>\s*</system-reminder>',message(event).strip()))
+
+
 def extract(events,ident,skill):
-    users=[e for e in events if e.get('role')=='user']
+    users=[e for i,e in enumerate(events) if e.get('role')=='user'
+           and not (i and attached_clock(e,events[i-1]))]
     later=task_events(events,users)
     user=users[0];session=user.get('sessionId')
     q=re.findall(r'<user_query>(.*?)</user_query>',message(user),re.S)
