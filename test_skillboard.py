@@ -394,6 +394,15 @@ class BoardTests(unittest.TestCase):
         (self.logs/f'{seq}.jsonl').write_text(
             '\n'.join(json.dumps(e,ensure_ascii=False) for e in (events[0],events[-1])),encoding='utf8')
 
+    def test_quota_reset_with_parenthesized_utc_offset(self):
+        job=self.snapshot()['remaining'][0]
+        self.write_failure(job,1,'用量已超出频率限制，但不用担心，将于 2027-01-01 09:35:33 (UTC+8) 重置')
+        snap=self.snapshot()
+        failed=snap['records'][0]
+        self.assertEqual(failed['quotaResetAt'],1798767333000)
+        self.assertFalse(failed['creditsExhausted'])
+        self.assertEqual(snap['remaining'][0]['attempt'],2)
+
     def test_quota_same_session_continuation_and_real_bill(self):
         job=self.snapshot()['remaining'][0]
         events=self.generate(job)

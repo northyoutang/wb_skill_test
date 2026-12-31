@@ -150,6 +150,10 @@ class Scheduler:
             job = next((j for j in snapshot["remaining"] if j["id"] == key), None)
         elif state.get("originalOnly") and quota_refusal(row):
             # Only the original conversation's own credit action is allowed.
+            # A restored banner can show just a stale, rounded countdown.
+            # Recheck the log deadline here and again when reserving the click.
+            if row.get("quotaResetAt") and time.time() * 1000 >= row["quotaResetAt"]:
+                return None
             retry = next((j for j in snapshot["remaining"] if j["id"] == key), None)
             if not retry or retry["attempt"] != attempt + 1 or row.get("input") != retry.get("prompt"):
                 return None

@@ -1,5 +1,6 @@
 """Offline UI and scheduling tests for WorkBuddy's Hy4.1 flash limit banner."""
 import contextlib
+from datetime import datetime
 import io
 from pathlib import Path
 import tempfile
@@ -9,7 +10,8 @@ from unittest.mock import Mock, patch
 
 from scheduler import Scheduler, check_paid, dispatch
 from test_dispatch import FakeBuddy, item
-from wb_dispatch import TaskUI, CREDIT_BUTTON, CREDIT_HINT, credit_button, is_hy, model_button
+from wb_dispatch import (TaskUI, CREDIT_BUTTON, CREDIT_HINT, credit_button, is_hy,
+                         model_button, panel_reset)
 
 
 class LimitBuddy(FakeBuddy):
@@ -21,7 +23,8 @@ class LimitBuddy(FakeBuddy):
         self.auto = 0
         self.interrupted = True
         self.deadline = "2099-12-30 21:31:21"
-        self.job["prompt"] = "【QA-000】【CXA-001】batch 仅聊天"
+        self.compact = False
+        self.job.update(qaId="QA-000", prompt="【QA-000】【CXA-001】batch 仅聊天")
         self.button_name = CREDIT_HINT + " " + CREDIT_BUTTON
 
     def credit(self):
@@ -34,11 +37,19 @@ class LimitBuddy(FakeBuddy):
     def read(self):
         page = super().read()
         if self.offer:
-            text = "您使用 Hy4.1 flash 模型的免费额度已超出频率限制，可在 " + self.deadline + " 重置后继续使用。"
+            if self.compact:
+                if self.interrupted:
+                    text = "用量已超出频率限制，但不用担心，将于 " + self.deadline + " (UTC+8) 重置"
+                    page["TextControl"] += [(text, item(text)), ("任务被中断", item("任务被中断"))]
+                text = "Hy4.1 flash 免费额度暂时用尽，将在 18小时17分 后重置"
+            else:
+                text = "您使用 Hy4.1 flash 模型的免费额度已超出频率限制，可在 " + self.deadline + " 重置后继续使用。"
             page["TextControl"].append((text, item(text)))
             page["ButtonControl"].append((self.button_name, item(self.button_name, self.credit)))
-            page["ButtonControl"].append(("切换 Auto", item("切换 Auto", self.switch)))
+            switch = "切换模型" if self.compact else "切换 Auto"
+            page["ButtonControl"].append((switch, item(switch, self.switch)))
         if self.interrupted:
+            page["ButtonControl"] = [b for b in page["ButtonControl"] if b[0] != "创作文档"]
             page["TextControl"].append((self.job["prompt"], item(self.job["prompt"])))
         return page
 
@@ -69,15 +80,104 @@ class CreditTests(unittest.TestCase):
 
     def pending_conversation(self):
         self.buddy.model = "Hy4.1 flash 消耗积分"
-        self.job["qaId"] = "QA-000"
         def conversation():
             page = self.buddy.read()
-            page["ButtonControl"] = [b for b in page["ButtonControl"] if b[0] != "创作文档"]
             text, _ = page["TextControl"].pop()
             page["TextControl"] += [(part,item(part)) for part in (text[:10],text[10:])]
             return page
         self.ui.reader = Mock(read=conversation)
         return dict(tag="batch",records=[],remaining=[self.job])
+
+    def compact_offer(self):
+        self.buddy.compact = True
+        self.buddy.button_name = "消耗积分使用"
+        self.buddy.model = "Hy4.1 flash 暂时用尽"
+
+    def test_compact_banner_resumes_split_marker_once_after_refusal(self):
+        self.pending_conversation()
+        self.compact_offer()
+        self.failed["quotaResetAt"] = None
+        # The QA id, local id and batch may wrap onto separate UIA nodes.
+        self.assertIsNotNone(self.ui.pending_offer(self.job))
+        reserve = Mock()
+        self.assertTrue(self.ui.continue_quota(self.retry, self.failed, [self.failed], reserve))
+        reserve.assert_called_once()
+        self.assertEqual((self.buddy.credits, self.buddy.sent, self.buddy.auto), (1, 0, 0))
+
+    def test_compact_banner_each_new_turn_and_return_to_free(self):
+        self.compact_offer()
+        self.buddy.interrupted = False
+        for label in ("消耗积分使用", CREDIT_HINT + " 消耗积分使用", "消耗积分\u200b 使用"):
+            self.buddy.offer = True
+            self.buddy.button_name = label
+            self.assertTrue(self.ui.prepare(self.job, []))
+            self.ui.send(self.job, lambda: None)
+        self.buddy.model = "Hy4.1 flash"
+        self.assertFalse(self.ui.prepare(self.job, []))
+        self.ui.send(self.job, lambda: None)
+        self.assertEqual((self.buddy.credits, self.buddy.sent, self.buddy.auto), (3, 4, 0))
+
+    def test_compact_banner_reset_and_guards(self):
+        self.compact_offer()
+        self.buddy.deadline = "2027-01-01 09:35:33"
+        page = self.buddy.read()
+        self.assertEqual(panel_reset(page), 1798767333)
+        with patch("wb_dispatch.time.time", return_value=1798767333):
+            self.assertIsNone(self.ui._offer(page))
+        self.buddy.deadline = "2099-01-01 00:00:00"
+        self.ui.hy_credits = False
+        with self.assertRaisesRegex(RuntimeError, "未启用"):
+            self.ui.choose(self.buddy.read(), [])
+        self.ui.hy_credits = True
+        with self.assertRaisesRegex(RuntimeError, "budget"):
+            self.ui.choose(self.buddy.read(), [dict(done=True, credits=1900)])
+        self.buddy.model = "Hy4.1 flash Pro"
+        with self.assertRaisesRegex(RuntimeError, "模型"):
+            self.ui._offer(self.buddy.read())
+        self.assertEqual((self.buddy.credits, self.buddy.sent, self.buddy.auto), (0, 0, 0))
+
+    def test_split_reset_time_and_legacy_local_time(self):
+        def reset(*labels):
+            return panel_reset({"TextControl": [(t, item(t)) for t in labels]})
+        self.assertEqual(reset("用量已超出频率限制，将于", "2027-01-01", "09:35:33",
+                               "（UTC+08:00）", "重置"), 1798767333)
+        self.assertEqual(reset("可在 2027-01-01 09:35:33 重置后继续使用。"),
+                         datetime(2027, 1, 1, 9, 35, 33).timestamp())
+        self.assertIsNone(reset("Hy4.1 flash 免费额度暂时用尽，将在 18小时17分 后重置"))
+
+    def test_restart_countdown_cannot_overrule_expired_log_before_click(self):
+        self.pending_conversation()
+        self.compact_offer()
+        self.scheduler().reserve(self.job, True, hy=True)
+        s = self.scheduler()
+        snap = dict(tag="batch", records=[self.failed], remaining=[self.retry])
+        page = self.ui.page()
+        page["TextControl"] = [(t, o) for t, o in page["TextControl"] if "UTC" not in t]
+        self.ui.reader = Mock(read=lambda: page)
+        pending = s.pending_credit(snap)
+        self.assertIsNotNone(pending)
+        self.assertIsNotNone(self.ui.pending_offer(pending))
+        with patch("scheduler.time.time", return_value=self.failed["quotaResetAt"]/1000):
+            self.assertIsNone(s.pending_credit(snap))
+            with self.assertRaisesRegex(RuntimeError, "未点击"):
+                self.ui.continue_pending(pending, lambda: s.reserve_pending_credit(pending, snap))
+        self.assertNotIn("uiCredit", s.active[self.job["id"]])
+        self.assertEqual((self.buddy.credits, self.buddy.sent, self.buddy.auto), (0, 0, 0))
+
+    def test_compact_offer_never_uses_other_turn_or_ambiguous_action(self):
+        self.compact_offer()
+        page = self.buddy.read()
+        self.ui.last_sent = (self.job["id"], 1)
+        wrong = self.job["prompt"].replace("QA-000", "QA-999")
+        page["TextControl"][-1] = (wrong, item(wrong))
+        self.assertFalse(self.ui._same_turn(page, self.retry, self.failed))
+        page["ButtonControl"].append((CREDIT_BUTTON, item(CREDIT_BUTTON)))
+        with self.assertRaisesRegex(RuntimeError, "多个"):
+            credit_button(page)
+        for label in ("消耗积分", "切换模型", "允许消耗积分使用", "消耗积分使用其他模型"):
+            self.buddy.button_name = label
+            self.assertIsNone(credit_button(self.buddy.read()))
+        self.assertEqual((self.buddy.credits, self.buddy.sent, self.buddy.auto), (0, 0, 0))
 
     def test_quota_before_first_log_recovers_original_reservation_on_resume(self):
         snap = self.pending_conversation()

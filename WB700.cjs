@@ -88,9 +88,9 @@ function creditFailure(terminal){
  return exhausted.test(detail)||zero.test(detail)||english.test(detail)
 }
 function quotaResetAt(error){
- // WorkBuddy logs the reset time in the error, e.g. "2026-12-30 21:31:21 UTC+8 重置".
+ // Both "UTC+8 重置" and "(UTC+8) 重置" are absolute times, independent of the PC's zone.
  const text=[error?.additionalDetails,error?.message].filter(t=>typeof t==='string').join(' ')
- const match=/(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)\s*UTC\+0?8(?::00)?\s*重置/.exec(text)
+ const match=/(\d{4}-\d\d-\d\d)\s+(\d\d:\d\d:\d\d)\s*UTC\+0?8(?::00)?\s*重置/.exec(text.replace(/[()（）]/g,''))
  return match ? Date.parse(match[1]+'T'+match[2]+'+08:00') || null : null
 }
 // WorkBuddy 5.13.2 appends a second user event on the credit button.
@@ -279,7 +279,7 @@ function probe(log){
 for(const folder of roots)for(const log of logFiles(folder)){
  const stat=fs.statSync(log,{throwIfNoEntry:false})
  if(!stat)continue
- const stamp='skills-v9-'+batch.tag+'-'+stat.size+'-'+stat.mtimeMs
+ const stamp='skills-v10-'+batch.tag+'-'+stat.size+'-'+stat.mtimeMs
  totalLogs++
  latestTime=Math.max(latestTime,stat.mtimeMs)
  const old=stat.mtimeMs<batch.start

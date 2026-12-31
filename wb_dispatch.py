@@ -132,36 +132,40 @@ def model_rate(label, *, missing=True):
 
 
 CREDIT_BUTTON = "消耗积分使用该模型"
+CREDIT_ACTIONS = (CREDIT_BUTTON, "消耗积分使用")
 # WorkBuddy 5.13.2 prepends the help tooltip to the accessible button name.
 CREDIT_HINT = "当前已达到免费频控限制，继续使用将消耗积分。频控解除后可继续免费使用。"
 
 
 def credit_label(name):
-    label = "".join(name.split())
-    return label in (CREDIT_BUTTON, CREDIT_HINT + CREDIT_BUTTON)
+    # Only the two explicit actions are valid. The grey 消耗积分 badge and
+    # adjacent 切换模型 / 切换 Auto controls must never trigger a click.
+    label = "".join(display_text(name).split())
+    return label.removeprefix(CREDIT_HINT) in CREDIT_ACTIONS
 
 
 def credit_button(page):
     """Accept only a visible, enabled button, never the adjacent Auto action."""
     candidates = []
     for label, obj in page["ButtonControl"]:
-        if credit_label(label) and obj.IsEnabled and not obj.IsOffscreen:
-            if obj.BoundingRectangle.width() > 0:
-                candidates.append(obj)
+        if credit_label(label) and obj.IsEnabled and visible(obj):
+            candidates.append(obj)
     if len(candidates) > 1:
         raise RuntimeError("出现多个积分续用按钮，未点击。")
     return candidates[0] if candidates else None
 
 
 def panel_reset(page):
-    # WorkBuddy renders this deadline in the desktop's local time.
-    for label, obj in page["TextControl"]:
-        if ("重置" not in label or obj.IsOffscreen or
-                not any(t in label for t in ("免费额度", "使用量", "频率限制", "重置后继续使用"))):
+    # The compact banner has a rounded countdown. Use the exact reset time
+    # from the interruption instead, even if UIA split it into several nodes.
+    text = "".join(model_text(label) for label, obj in page["TextControl"] if visible(obj))
+    for match in re.finditer(r"(\d{4}-\d\d-\d\d)(\d\d:\d\d:\d\d)(UTC\+0?8(?::00)?)?重置", text):
+        before = text[max(0, match.start() - 80):match.start()]
+        if not text.startswith("后继续使用", match.end()) and not re.search(r"免费额度|使用量|频率限制", before):
             continue
-        match = re.search(r"(\d{4}-\d\d-\d\d\s+\d\d:\d\d:\d\d)\s*重置", label)
-        if match:
-            return datetime.strptime(match[1], "%Y-%m-%d %H:%M:%S").timestamp()
+        # Legacy panels without an explicit zone use desktop local time.
+        zone = "+08:00" if match[3] else ""
+        return datetime.fromisoformat(f"{match[1]}T{match[2]}{zone}").timestamp()
     return None
 
 
@@ -275,8 +279,7 @@ class TaskUI:
 
     def _click_credit(self, button, reserve=None):
         self.guard()
-        if (not credit_label(button.Name) or not button.IsEnabled or button.IsOffscreen
-                or button.BoundingRectangle.width() <= 0):
+        if not credit_label(button.Name) or not button.IsEnabled or not visible(button, self.window):
             raise RuntimeError("积分按钮已变化，未点击。")
         if self.quota_until and time.time() >= self.quota_until:
             raise RuntimeError("已到免费额度重置时间，未点击积分按钮，请续跑。")
@@ -284,17 +287,19 @@ class TaskUI:
             reserve()  # Persist before the click, including across a restart.
         button.Click(simulateMove=False, waitTime=.06)
 
-    def _same_turn(self, page, job, row):
-        labels = [label for label, _ in page["TextControl"]]
-        prefix = job["prompt"].split(" ", 1)[0]
-        batch_marker = prefix[prefix.rfind("【"):]
-        if any(prefix in label or batch_marker in label for label in labels):
-            return True
-        # A long input can be split across accessibility text nodes.
-        if any(re.search(r"【CX[A-Z]+-\d+】", label) for label in labels):
+    def _same_turn(self, page, job, row=None):
+        if new_task_page(page, self.window) or (row and row.get("input") != job["prompt"]):
             return False
-        return (self.last_sent == (job["id"], row["attempt"]) and
-                any("任务被中断" in label or "使用量已超出频率限制" in label for label in labels))
+        # Long prompts wrap the QA id, task id and batch across UIA nodes.
+        # A matching task suffix or the last click alone cannot prove identity.
+        prefix = job["prompt"].split(" ", 1)[0]
+        text = "".join(display_text(label) for label, obj in page["TextControl"] if visible(obj))
+        text = "".join(text.split())
+        if (text.count(prefix) != 1 or len(re.findall(r"【CX[A-Z]+-\d+】", text)) != 1
+                or text.count("【QA-") != prefix.count("【QA-")):
+            return False
+        return row is not None or any(s in text for s in (
+            "免费额度", "频率限制", "usage_limit_exceeded", "任务被中断"))
 
     def pending_offer(self, job):
         """Without a refusal log, require the original task marker in the open
@@ -302,17 +307,7 @@ class TaskUI:
         if not self.hy_credits or self.credit_confirmed:
             return None
         page = self.page()
-        if credit_button(page) is None or new_task_page(page, self.window):
-            return None
-        # WorkBuddy may split the marker across several accessible text nodes.
-        prefix = job["prompt"].split(" ", 1)[0]
-        text = "".join(display_text(label) for label, obj in page["TextControl"]
-                       if not obj.IsOffscreen and obj.BoundingRectangle.width() > 0)
-        text = "".join(text.split())
-        if (text.count(prefix) != 1 or len(re.findall(r"【CX[A-Z]+-\d+】", text)) != 1
-                or text.count("【QA-") != prefix.count("【QA-")):
-            return None
-        if not any(s in text for s in ("免费额度", "频率限制", "usage_limit_exceeded", "任务被中断")):
+        if credit_button(page) is None or not self._same_turn(page, job):
             return None
         return self._offer(page)
 
@@ -340,7 +335,7 @@ class TaskUI:
         deadline = time.monotonic() + (3 if self.last_sent else .6)
         while True:
             page = self.page()
-            if self._same_turn(page, job, row):
+            if credit_button(page) is not None and self._same_turn(page, job, row):
                 button = self._offer(page)
                 if button is not None:
                     check_paid(rows, self.config["budget"])
