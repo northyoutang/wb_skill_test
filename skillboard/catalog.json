@@ -243,5 +243,152 @@
     "key": "jyp-market-session",
     "version": "1.1.0",
     "skillId": "skill_2138258939682144256"
+  },
+  {
+    "name": "教育部人文社科基金申报专家",
+    "author": "技用派",
+    "key": "jyp-moe-humanities",
+    "version": "1.0.0",
+    "skillId": "skill_2138476875732021248"
+  },
+  {
+    "name": "SCI文献精读与科研创新点挖掘",
+    "author": "技用派",
+    "key": "jyp-literature-gap",
+    "version": "1.0.0",
+    "skillId": "skill_2138476855728058368"
+  },
+  {
+    "name": "SCI论文润色与学术英语精修",
+    "author": "技用派",
+    "key": "jyp-sci-revision",
+    "version": "1.0.0",
+    "skillId": "skill_2138476829197139968"
+  },
+  {
+    "name": "SCI智能选刊与投稿匹配专家",
+    "author": "技用派",
+    "key": "jyp-journal-match",
+    "version": "1.0.0",
+    "skillId": "skill_2138476805891338240"
+  },
+  {
+    "name": "EndNote文献管理与智能引用排版",
+    "author": "技用派",
+    "key": "jyp-endnote-index",
+    "version": "1.0.0",
+    "skillId": "skill_2138476784964009984"
+  },
+  {
+    "name": "科研绘图与期刊级图表制作专家",
+    "author": "技用派",
+    "key": "journal-plot-kit",
+    "version": "1.0.0",
+    "skillId": "skill_2138476759913377792"
+  },
+  {
+    "name": "专利检索查新与创新性分析专家",
+    "author": "技用派",
+    "key": "jyp-prior-map",
+    "version": "1.0.0",
+    "skillId": "skill_2138476732996583424"
+  },
+  {
+    "name": "专利技术交底书与附图生成专家",
+    "author": "技用派",
+    "key": "jyp-invention-brief",
+    "version": "1.0.0",
+    "skillId": "skill_2138476715529252864"
+  },
+  {
+    "name": "企业精准获客与高意向客户挖掘",
+    "author": "技用派",
+    "key": "jyp-intent-watch",
+    "version": "1.0.0",
+    "skillId": "skill_2138476695142068224"
+  },
+  {
+    "name": "专利审查意见答复与修改专家",
+    "author": "技用派",
+    "key": "jyp-office-action-grid",
+    "version": "1.0.0",
+    "skillId": "skill_2138476677526913024"
+  },
+  {
+    "name": "企业经营诊断与利润增长分析师",
+    "author": "技用派",
+    "key": "profit-bridge",
+    "version": "1.0.0",
+    "skillId": "skill_2138476659448541184"
+  },
+  {
+    "name": "国际物流运费计算与货代比价专家",
+    "author": "技用派",
+    "key": "jyp-freight-compare",
+    "version": "1.0.0",
+    "skillId": "skill_2138476634325581824"
+  },
+  {
+    "name": "Ozon智能铺货与俄语商品文案优化",
+    "author": "技用派",
+    "key": "jyp-ru-card-batch",
+    "version": "1.0.0",
+    "skillId": "skill_2138476617027612672"
+  },
+  {
+    "name": "跨境电商Listing优化与爆款文案",
+    "author": "技用派",
+    "key": "jyp-listing-variants",
+    "version": "1.0.0",
+    "skillId": "skill_2138476600472711168"
+  },
+  {
+    "name": "Excel万能公式与函数生成专家",
+    "author": "技用派",
+    "key": "formula-clinic",
+    "version": "1.0.0",
+    "skillId": "skill_2138476581617709056"
+  },
+  {
+    "name": "PPT一键转微课视频与智能配音",
+    "author": "技用派",
+    "key": "lesson-voice-studio",
+    "version": "1.0.0",
+    "skillId": "skill_2138476556502216704"
+  },
+  {
+    "name": "AI模拟面试与高分回答教练",
+    "author": "技用派",
+    "key": "interview-probe-coach",
+    "version": "1.0.0",
+    "skillId": "skill_2138476539609808896"
+  },
+  {
+    "name": "英语作文智能批改与高分提升",
+    "author": "技用派",
+    "key": "english-revision-notes",
+    "version": "1.0.0",
+    "skillId": "skill_2138476514852777984"
+  },
+  {
+    "name": "PDF转Excel与复杂表格精准提取",
+    "author": "技用派",
+    "key": "pdf-grid-extraction",
+    "version": "1.0.0",
+    "skillId": "skill_2138476492826542080"
+  },
+  {
+    "name": "AI微课制作与教学动画生成专家",
+    "author": "技用派",
+    "key": "fraction-motion-class",
+    "version": "1.0.0",
+    "skillId": "skill_2138476477298585600"
+  },
+  {
+    "name": "CSSCI核心期刊论文写作与投稿专家",
+    "author": "技用派",
+    "key": "jyp-cssci-argument",
+    "version": "1.0.0",
+    "skillId": "skill_2138476462777905152"
   }
 ]
