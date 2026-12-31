@@ -219,7 +219,7 @@ class Client:
             self.db.execute("INSERT INTO queue VALUES(?,?,NULL)",row[:2])
         return self.flush()
 
-    def flush(self,retry=False,only_keys=None):
+    def flush(self,retry=False,only_keys=None,*,progress=None):
         self.ping()
         if retry:
             with self.db:
@@ -255,5 +255,7 @@ class Client:
                 self.db.execute("DELETE FROM queue WHERE k=?",(k,))
                 sent+=1
                 duplicates+=int(ack['duplicate'])
+            if progress:
+                progress(sent,len(keys),duplicates)
         return dict(sent=sent,added=sent-duplicates,duplicates=duplicates,**self.status())
 

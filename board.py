@@ -8,6 +8,7 @@ import sys
 import time
 from collections import Counter
 
+from skillboard.auto import submit_completed
 from skillboard.evidence import check, make_report
 from skillboard.integration import Monitor, read, write, review_data, catalog, validate_skills
 from skillboard.reporter import Client, Rejected, ServiceError
@@ -15,9 +16,12 @@ from skillboard.reporter import Client, Rejected, ServiceError
 ROOT=Path(__file__).resolve().parent
 
 
-def snapshot_of(root):
+def snapshot_of(root, *, recover=False):
     check((root/'batch.json').exists(),'尚未开始测试。')
-    response=subprocess.run(['node','WB700.cjs','--snapshot'],cwd=root,stdout=subprocess.PIPE)
+    args=['node','WB700.cjs','--snapshot']
+    if recover:
+        args.append('--recover-logs')
+    response=subprocess.run(args,cwd=root,stdout=subprocess.PIPE)
     check(response.returncode==0,'未能刷新日志。')
     return json.loads(response.stdout)
 
@@ -105,14 +109,43 @@ def submit(client):
     return show(client.report(ident,n))
 
 
+def submit_current(root,config):
+    import win32event,win32api
+    # Same mutex as start/resume/finish. Hold the handle through the last
+    # receipt so the current batch cannot be cleared halfway through.
+    lock=win32event.CreateMutex(None,False,r'Local\WB700Runner')
+    check(win32api.GetLastError()!=183,'测试或提交仍在运行，请等脚本退出后再运行 submit.bat。')
+    check((root/'batch.json').is_file(),'没有当前批次，请在原测试电脑的工程目录中运行。')
+    check(read(root/'batch.json').get('board'),'本批次未绑定 SkillBoard 执行端，不能填报。')
+    monitor=Monitor(root,config)
+    try:
+        print('正在核对本机原始日志和平台回执。不会新建 WorkBuddy 任务或清空批次。',flush=True)
+        snapshot=snapshot_of(root,recover=True)
+        def confirm():
+            try:
+                return input('核对执行端和数量后，输入 SEND 并回车提交，直接回车取消。 ').strip()=='SEND'
+            except EOFError:
+                return False
+        message,rc=submit_completed(monitor,snapshot,confirm)
+        print(message)
+        return rc
+    except KeyboardInterrupt:
+        print('已中断，原批次已保留。请用 skillboard.bat 选 5 查看状态，若有待补报请运行 flush.bat。')
+        return 130
+    finally:
+        monitor.close()
+
+
 def cli():
     p=argparse.ArgumentParser()
     p.add_argument('action',nargs='?',default='menu',
-                   choices=['menu','scan','review','report','ping','status','flush'])
+                   choices=['menu','scan','review','report','ping','status','flush','submit-completed'])
     p.add_argument('--watch',action='store_true')
     p.add_argument('--retry',action='store_true')
     args=p.parse_args()
     config=read(ROOT/'config.json')
+    if args.action=='submit-completed':
+        return submit_current(ROOT,config)
     if args.action=='scan':
         scan(ROOT,config)
         return 0

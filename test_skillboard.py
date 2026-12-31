@@ -17,6 +17,7 @@ import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
+import board
 import launcher
 from wb_log_status import describe
 from launcher import reset, TEXT_OUTPUTS, JSON_OUTPUTS
@@ -624,6 +625,117 @@ class BoardTests(unittest.TestCase):
             self.assertEqual(self.snapshot()['remaining'],[])
             self.assertEqual(self.snapshot()['incomplete'],[])
         self.assertEqual(read(self.root/'SB-auto.json')['completed'],2)
+
+    def run_manual(self,answer='SEND',service=None,busy=False):
+        windows={'win32event':SimpleNamespace(CreateMutex=lambda *args:object()),
+                 'win32api':SimpleNamespace(GetLastError=lambda:183 if busy else 0)}
+        output=io.StringIO()
+        with patch.dict(os.environ,self.env),patch.dict(sys.modules,windows), \
+                patch.object(board,'ROOT',self.root),patch.object(Path,'home',return_value=self.home), \
+                patch.object(sys,'argv',['board.py','submit-completed']), \
+                patch('builtins.input',side_effect=answer if callable(answer) else lambda _:answer) as prompt, \
+                patch.object(Client,'call',side_effect=service or self.fake_api) as api,redirect_stdout(output):
+            rc=board.cli()
+        text=output.getvalue()
+        self.assertNotIn(self.cfg['SB_KEY'],text)
+        self.assertNotIn('本机测试答案',text)
+        return rc,text,prompt,api
+
+    def test_submit_interrupted_359_ready_and_8_unverified(self):
+        jobs=self.make_plan(75)
+        self.make_turns(jobs[:359])
+        for i,job in enumerate(jobs[359:367],360):
+            self.skill=catalog()[job['skill']]
+            events=self.generate(job,i)
+            events[1].update(name='Read',arguments={'file_path':'C:/.workbuddy/skills/'+job['skill']+'/SKILL.md'})
+            events[2].update(name='Read',output={'text':job['skill']})
+            (self.logs/f'{i}.jsonl').write_text('\n'.join(json.dumps(e) for e in events),encoding='utf8')
+        (self.root/'WB.stop').write_text('stop')
+        (self.root/'run.log').write_text('interrupted')
+        keep=['batch.json','WB-active.json','WB.stop','run.log','config.json','skills.json']
+        before=[(self.root/f).read_bytes() for f in keep]
+        rc,msg,prompt,api=self.run_manual()
+        self.assertEqual(rc,0,msg)
+        prompt.assert_called_once()
+        self.assertIn('待验收 359 条，待核验 8 条',msg)
+        self.assertIn('本次可提交 359 条',msg)
+        self.assertIn('平台回执 359/359',msg)
+        reports=[c.args[1] for c in api.call_args_list if c.args[0]=='report']
+        self.assertEqual(len(reports),359)
+        self.assertEqual({p['id'] for p in reports},{j['qaId'] for j in jobs[:359]})
+        self.assertTrue(all(p['n']==1 for p in reports))
+        self.assertEqual(read(self.root/'SB-auto.json')['statuses'],{'已提交':359,'待核验':8})
+        self.assertEqual([ (self.root/f).read_bytes() for f in keep],before)
+        rc,msg,prompt,api=self.run_manual()
+        self.assertIn('本次可提交 0 条',msg)
+        prompt.assert_not_called()
+        api.assert_not_called()
+
+    def test_submit_cancel_busy_and_changed_preview_never_upload(self):
+        self.generate(self.snapshot()['remaining'][0])
+        rc,msg,prompt,api=self.run_manual(answer='')
+        api.assert_not_called()
+        self.assertIn('已取消',msg)
+        self.assertFalse((self.root/'reports').exists())
+        with self.assertRaisesRegex(ValueError,'仍在运行'):
+            self.run_manual(busy=True)
+        def change(_):
+            (self.logs/'1.jsonl').write_text('',encoding='utf8')
+            return 'SEND'
+        with self.assertRaisesRegex(ValueError,'原始证据发生变化'):
+            self.run_manual(answer=change,service=self.fail)
+        self.assertFalse((self.root/'reports').exists())
+
+    def test_submit_partial_then_resume_automatic_only_submits_new_records(self):
+        jobs=self.snapshot()['remaining']
+        self.generate(jobs[0])
+        def duplicate(op,data):
+            ack=self.fake_api(op,data)
+            if op=='report':ack['duplicate']=True
+            return ack
+        rc,msg,_,_=self.run_manual(service=duplicate)
+        self.assertIn('本次新增 0 次，平台重复回执 1 条',msg)
+        self.assertEqual(self.snapshot()['remaining'],jobs[1:])
+        self.generate(jobs[1],2)
+        with patch.object(Client,'call',side_effect=self.fake_api) as api:
+            self.assertEqual(self.finish('finished')[1],0)
+        self.assertEqual([c.args[1]['id'] for c in api.call_args_list if c.args[0]=='report'],[jobs[1]['qaId']])
+
+    def test_submit_interrupted_upload_requires_flush_and_does_not_repeat(self):
+        jobs=self.snapshot()['remaining']
+        self.make_turns(jobs)
+        def fail_second(op,data):
+            if op=='report' and data['id']==jobs[1]['qaId']:
+                raise OSError('interrupted')
+            return self.fake_api(op,data)
+        rc,msg,_,_=self.run_manual(service=fail_second)
+        self.assertEqual(rc,2)
+        self.assertIn('待补报 1 条',msg)
+        rc,msg,prompt,api=self.run_manual()
+        self.assertIn('flush.bat',msg)
+        prompt.assert_not_called()
+        api.assert_not_called()
+        client=Client(self.cfg,self.home)
+        self.addCleanup(client.db.close)
+        with patch.object(client,'call',side_effect=self.fake_api) as api:
+            self.assertEqual(client.flush()['confirmed'],2)
+        self.assertEqual([c.args[1]['id'] for c in api.call_args_list if c.args[0]=='report'],[jobs[1]['qaId']])
+
+    def test_submit_wrong_identity_and_hand_saved_report_never_upload(self):
+        jobs=self.snapshot()['remaining']
+        self.generate(jobs[0])
+        with self.assertRaisesRegex(Rejected,'身份不符'):
+            self.run_manual(service=lambda op,data:{'agent':'other'})
+        client=Client(self.cfg,self.home)
+        self.addCleanup(client.db.close)
+        self.assertEqual(client.status()['pending'],0)
+        row=self.snapshot()['records'][0]
+        data,ev,case=review_data(self.root,self.cfg,self.home,row,jobs[0],catalog())
+        client.save(make_report(data,ev,self.skill,'初检符合','人工保存',client.key),case,ev)
+        rc,msg,prompt,api=self.run_manual()
+        self.assertIn('已保存的手工草稿 1 条',msg)
+        prompt.assert_not_called()
+        api.assert_not_called()
 
     def test_automatic_completion_exactly_once_no_plaintext(self):
         jobs=self.snapshot()['remaining']

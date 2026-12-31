@@ -89,7 +89,7 @@ class Monitor:
         self.receipts=set()
         self.calls=set()
 
-    def collect(self,snapshot):
+    def collect(self,snapshot,*,verbose=True):
         check(snapshot['tag']==self.batch['tag'],'批次已经改变')
         if self.jobs is None:
             self.jobs={j['id']:j for j in read(self.root/'jobs.json')}
@@ -129,7 +129,8 @@ class Monitor:
                     item.update(status='待核验',reason=str(exc) if type(exc)==ValueError else '原始日志或元数据无法核验')
             self.entries[ref]=item
             changed=True
-            print('SkillBoard',rid,item['status'],item.get('reason',''),flush=True)
+            if verbose:
+                print('SkillBoard',rid,item['status'],item.get('reason',''),flush=True)
         if changed:
             write(self.path,list(self.entries.values()))
         return list(self.entries.values())
