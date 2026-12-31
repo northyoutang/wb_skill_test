@@ -9,7 +9,8 @@ import time
 import uiautomation as u
 
 from scheduler import CreditsExhausted, check_paid, info, quota_refusal
-from wb_window import WindowReader, clean_editor, credit_notice, is_hy, model_button, model_text, visible
+from wb_window import (WindowReader, clean_editor, credit_notice, home_shortcut, is_hy,
+                       model_button, model_text, visible)
 
 NO_FREE = re.compile(r"暂时用尽|免费(?:额度|次数)(?:已经|已)?(?:用尽|用完|耗尽|不足|超出频率限制|达到上限)|已达免费上限")
 INVISIBLE = str.maketrans("", "", "\ufeff\u200b\u2060\n\r")
@@ -560,6 +561,15 @@ class TaskUI:
                 skill_chip(page, job["name"], self.window) is not None and
                 self._match_editor(page, job["name"], job["prompt"])[0] is not None)
 
+    def prepare_recovery(self, job, rows):
+        # Never create a new conversation or type into a different draft here.
+        page = self.page()
+        current = model_button(page)
+        if (not current or not is_hy(current[0]) or credit_button(page) is not None
+                or home_shortcut(page) is None or not self._same_draft(page, job)):
+            raise RuntimeError("未确认原任务的完整草稿、技能和模型，未补发。")
+        return self.choose(page, rows, draft=True)
+
     def prepare(self, job, rows):
         info("start", job["id"], "attempt", job["attempt"])
         start = time.monotonic()
@@ -607,11 +617,13 @@ class TaskUI:
             info(job["id"], f"新建 {ready-start:.2f}s 模型 {chosen-ready:.2f}s 技能和输入 {time.monotonic()-chosen:.2f}s")
         return rate
 
-    def send(self, job, reserve):
+    def send(self, job, reserve, *, recovery=False):
         status = "界面控件读取中断"
         def ready():
             nonlocal status
             page = self.page()
+            if recovery and home_shortcut(page) is None:
+                raise RuntimeError("原草稿页已改变，未补发。")
             current = model_button(page)
             if not current:
                 status = "模型按钮尚未出现"
@@ -656,6 +668,7 @@ class TaskUI:
         button, invoke = button
         # Persist before the one action. Even an unsuccessful Invoke can
         # have reached the client, so never follow it with a second click.
+        self.guard()
         reserve()
         if invoke is not None:
             if not invoke.Invoke(waitTime=.06):
