@@ -105,6 +105,18 @@ function creditContinuation(e,first,refusal){
  const query=/^<user_query>([\s\S]*)<\/user_query>$/.exec(parts[0])?.[1]??parts[0]
  return /^请继续完成未完成的任务[。.]?$/.test(query.trim())
 }
+// 5.14.2 attaches a clock as a separate user event. Only accept the
+// client's linked metadata immediately after its parent, never another query.
+function attachedClock(e,parent){
+ const p=e.providerData, request=parent?.providerData?.conversationRequestId
+ if(e.type!=='message'||e.role!=='user'||parent?.role!=='user'||!parent.id||
+    !parent.sessionId||e.sessionId!==parent.sessionId||e.parentId!==parent.id||
+    !request||p?.conversationRequestId!==request||p.isMeta!==true||
+    p.startsNewUserRequest!==false||p.__codebuddyAttachedContext!==true||
+    p.__codebuddyPromptContextFor!==parent.id||p.rawUsage?.credit!=null||
+    e.content?.length!==1||e.content[0]?.type!=='input_text')return false
+ return /^<system-reminder>\s*<additional-data>\s*<current_time>[^<>]+<\/current_time>\s*<\/additional-data>\s*<\/system-reminder>$/.test(e.content[0].text?.trim())
+}
 function readLog(log){
  const raw=fs.readFileSync(log,'utf8').replace(/^\uFEFF/,'')
  // The brackets can be JSON escapes and a marker may span content blocks.
@@ -112,15 +124,16 @@ function readLog(log){
     !(batch.tag&&raw.includes(batch.tag)))return null
  // A running task can be appending its final line during this read.
  const lines=raw.trimEnd().split(/\r?\n/)
- const events=[]
+ const parsed=[]
  for(const [index,line] of lines.entries()){
   if(!line.trim())continue
-  try{events.push(JSON.parse(line))}
+  try{parsed.push(JSON.parse(line))}
   catch(err){
    if(index===lines.length-1&&!raw.endsWith('\n'))break
    throw err
   }
  }
+ const events=parsed.filter((e,i)=>!attachedClock(e,parsed[i-1]))
  const user=events.find(e=>e.type==='message'&&e.role==='user')
  if(!Array.isArray(user?.content))return null
  const message=user.content.map(c=>c?.text||'').join('')
@@ -266,7 +279,7 @@ function probe(log){
 for(const folder of roots)for(const log of logFiles(folder)){
  const stat=fs.statSync(log,{throwIfNoEntry:false})
  if(!stat)continue
- const stamp='skills-v8-'+batch.tag+'-'+stat.size+'-'+stat.mtimeMs
+ const stamp='skills-v9-'+batch.tag+'-'+stat.size+'-'+stat.mtimeMs
  totalLogs++
  latestTime=Math.max(latestTime,stat.mtimeMs)
  const old=stat.mtimeMs<batch.start
@@ -402,7 +415,8 @@ if(!polling){
 }
 // Use a single snapshot so a manual report refresh can't mix two generations.
 if(process.argv.includes('--snapshot')){
- process.stdout.write(JSON.stringify({tag:batch.tag,records,remaining,incomplete,pendingJob}))
+ const recovery=recover?{traces:[...traces],unreadable}:undefined
+ process.stdout.write(JSON.stringify({tag:batch.tag,records,remaining,incomplete,pendingJob,recovery}))
 }else{
  console.log({reads,submitted:records.length,running:records.filter(r=>!r.done).length,
   remaining:remaining.length,passed:summary.reduce((s,r)=>s+r.passed,0)})

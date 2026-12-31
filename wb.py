@@ -90,8 +90,8 @@ def online():
 if __name__ == "__main__":
     ui = TaskUI(w, config, guard)
     try:
-        finish_reason = run(config, sys.maxsize, refresh, ui.poll_guard, online,
-                            ui.prepare, ui.send, check_stop, credit_ui=ui,
+        finish_reason = run(config, _limit, refresh, ui.poll_guard, online,
+                            ui.prepare, ui.send, check_stop, credit_ui=ui, retry_draft=_retry_draft,
                             recover=lambda: refresh(recover=True))
     finally:
         if monitor:

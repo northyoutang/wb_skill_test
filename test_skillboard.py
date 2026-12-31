@@ -522,7 +522,9 @@ class BoardTests(unittest.TestCase):
         self.generate(dict(job,prompt=job['prompt'].replace(self.batch['tag'],'other')),2)
         for file in self.logs.glob('*.jsonl'):
             os.utime(file,(946684800,946684800))
-        self.assertFalse(self.recover_logs()['records'])
+        snap=self.recover_logs()
+        self.assertFalse(snap['records'])
+        self.assertIn(job['id'],snap['recovery']['traces'])
         self.assertIn(job['id'],read(self.root/'WB-active.json')['active'])
 
     def test_profile_log_recovery_keeps_original_evidence_checks(self):
@@ -559,6 +561,36 @@ class BoardTests(unittest.TestCase):
         self.assertNotIn(job['prompt'],result)
         self.assertEqual(db.read_bytes(),before)
         self.assertFalse(self.recover_logs()['records'])
+
+    def test_5142_linked_clock_is_not_an_extra_question(self):
+        job=self.snapshot()['remaining'][0]
+        first,*later=self.generate(job)
+        first.update(id='question',providerData=dict(conversationRequestId='request'))
+        meta=dict(isMeta=True,startsNewUserRequest=False,conversationRequestId='request',
+                  __codebuddyAttachedContext=True,__codebuddyPromptContextFor='question')
+        clock=dict(type='input_text',text='<system-reminder>\n<additional-data>\n'
+                   '<current_time>\nThursday, December 31, 2026 at 09:03:47 GMT+8\n</current_time>\n'
+                   '</additional-data>\n</system-reminder>')
+        extra=dict(first,id='clock',parentId='question',providerData=meta,content=[clock])
+        def replay(seq):
+            (self.logs/'1.jsonl').write_text('\n'.join(json.dumps(e) for e in seq),encoding='utf8')
+            return self.snapshot()
+        for invalid in (dict(extra,parentId='wrong'),dict(extra,sessionId='other'),
+                        dict(extra,providerData=dict(meta,startsNewUserRequest=True)),
+                        dict(extra,content=[clock,dict(text='另一问题')]),
+                        dict(extra,content=[dict(clock,text=clock['text']+'新问题')])):
+            seq=[first,invalid,*later]
+            self.assertEqual(replay(seq)['records'][0]['count'],0)
+            with self.assertRaises(ValueError):
+                extract(seq,job['qaId'],self.skill)
+        refusal=dict(later[-1],stopReason='error',id='refusal',error=dict(code='usage_limit_exceeded'))
+        self.assertEqual(replay([first,extra,refusal])['records'][0]['quotaToken'],'refusal')
+        snap=replay([first,extra,*later])
+        row=snap['records'][0]
+        self.assertEqual((row['count'],row['receipt'],row['answer']),(1,'receipt1','本机测试答案'))
+        self.assertNotIn(job['id'],[j['id'] for j in snap['remaining']])
+        self.assertFalse(snap['incomplete'])
+        review_data(self.root,self.cfg,self.home,row,job,catalog())
 
     def test_credit_button_appends_workbuddy_5132_query_after_refusal(self):
         job=self.snapshot()['remaining'][0]
@@ -703,6 +735,27 @@ class BoardTests(unittest.TestCase):
             self.finish('finished')
             self.assertEqual(read(self.root/'SB-auto.json')['statuses'],{'待核验':2})
             api.assert_not_called()
+
+    def test_bounded_launch_preserves_batch_and_never_submits(self):
+        self.addCleanup(os.chdir,Path.cwd())
+        fake_windows={'win32event':SimpleNamespace(CreateMutex=lambda *a:object()),
+                      'win32api':SimpleNamespace(GetLastError=lambda:0)}
+        with patch.dict(os.environ,self.env), patch.dict(sys.modules,fake_windows), \
+             patch.object(launcher,'ROOT',self.root), patch.object(Path,'home',return_value=self.home), \
+             patch.object(Client,'call',side_effect=self.fake_api) as api, \
+             patch.object(launcher,'reset',side_effect=AssertionError), \
+             patch.object(launcher.runpy,'run_path',return_value={'finish_reason':'finished'}) as runner:
+            for option,limit in [('--test-one',1),('--test-two',2),('--retry-draft',1)]:
+                with patch.object(sys,'argv',['launcher.py',option]):
+                    self.assertEqual(launcher.main(),0)
+                options=runner.call_args.kwargs['init_globals']
+                self.assertEqual(options['_limit'],limit)
+                self.assertEqual(options['_retry_draft'],option=='--retry-draft')
+            for invalid in [('--test-tow',),('--test-one','--finish')]:
+                with patch.object(sys,'argv',['launcher.py',*invalid]):
+                    self.assertEqual(launcher.main(),1)
+            self.assertEqual([x.args[0] for x in api.call_args_list],['ping']*3)
+            self.assertEqual(runner.call_count,3)
 
     def test_launch_stop_resume_and_finish_without_real_client(self):
         self.make_turns(self.snapshot()['remaining'])

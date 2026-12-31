@@ -105,11 +105,14 @@ def io_hint(exc):
 
 def main():
     os.chdir(ROOT)
+    args=set(sys.argv[1:])
+    exclusive={'--check-config','--check-start','--finish','--enable-hy41'}
+    if (args - exclusive - {'--resume','--retry-draft','--test-one','--test-two'}
+            or (args & exclusive and len(args)>1) or {'--test-one','--test-two'} <= args):
+        print('启动参数有误，未创建或清空批次。')
+        return 1
     check_only='--check-config' in sys.argv
     check_start='--check-start' in sys.argv
-    if check_start and any(arg!='--check-start' for arg in sys.argv[1:]):
-        print('启动自检不能与其他操作同时运行。')
-        return 1
     if not check_only:
         import win32event,win32api
         lock=win32event.CreateMutex(None,False,r'Local\WB700Runner')
@@ -117,7 +120,9 @@ def main():
             print("已有任务正在运行，未清空任何文件。请先停止旧进程。")
             return 1
     finish_only='--finish' in sys.argv
-    resume='--resume' in sys.argv or finish_only
+    retry_draft='--retry-draft' in sys.argv
+    test_limit=2 if '--test-two' in args else 1 if retry_draft or '--test-one' in args else None
+    resume='--resume' in sys.argv or finish_only or retry_draft or test_limit is not None
     stage='读取本机配置'
     try:
         config=read(ROOT/'config.json')
@@ -216,6 +221,8 @@ def main():
         return 1
     if not finish_only:
         print('请保持 WorkBuddy 在前台。执行详情见 run.log。',flush=True)
+        if test_limit:
+            print('本次最多发送',test_limit,'条问题，保留原批次，不自动填报。',flush=True)
     result=0
     reason=None
     summary=''
@@ -227,8 +234,11 @@ def main():
                 else:
                     print('批次',batch['tag'],'续跑' if resume else '从第 1 条开始')
                     sys.argv=['wb.py']
-                    outcome=runpy.run_path(str(ROOT/'wb.py'),init_globals={'_launcher_lock':lock},run_name='__main__')
-                    reason=outcome.get('finish_reason')
+                    options={'_launcher_lock':lock, '_retry_draft':retry_draft,
+                             '_limit':test_limit or sys.maxsize}
+                    outcome=runpy.run_path(str(ROOT/'wb.py'),init_globals=options,run_name='__main__')
+                    if not test_limit:
+                        reason=outcome.get('finish_reason')
             except SystemExit as exc:
                 if exc.code:
                     result=1
